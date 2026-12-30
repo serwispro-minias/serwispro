@@ -19,6 +19,7 @@ class UserRole(BaseTenantModel):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     role_id: Mapped[int] = mapped_column(ForeignKey("roles.id"), nullable=False)
+    company_id: Mapped[int | None] = mapped_column(ForeignKey("companies.id"), nullable=True)
 
     user: Mapped["User"] = relationship(
         "User",

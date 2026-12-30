@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block title %}{{ 'Edycja firmy' if company else 'Nowa firma' }}{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h3 mb-0">{{ 'Edycja firmy' if company else 'Nowa firma' }}</h1><a class="btn btn-outline-secondary"
+        href="{{ url_for('platform_admin.companies') }}">Wróć</a>
+</div>
+<div class="card">
+    <div class="card-body">
+        <form method="post" class="row g-3">{{ form.hidden_tag() }}
+            {% for field in [form.name, form.short_name, form.prefix, form.nip, form.address, form.postal_code,
+            form.city, form.email, form.phone] %}
+            <div class="{{ 'col-md-12' if field is sameas form.address else 'col-md-6' }}">{{
+                field.label(class='form-label') }}{{ field(class='form-control') }}{% for error in field.errors %}<div
+                    class="text-danger small">{{ error }}</div>{% endfor %}</div>
+            {% endfor %}
+            <div class="col-12">
+                <div class="form-check">{{ form.is_active(class='form-check-input') }}{{
+                    form.is_active.label(class='form-check-label') }}</div>
+            </div>
+            <div class="col-12">{{ form.submit(class='btn btn-primary') }}</div>
+        </form>
+    </div>
+</div>
+{% endblock %}

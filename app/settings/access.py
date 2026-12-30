@@ -16,7 +16,7 @@ def has_company_admin_role(actor, company_id: int | None) -> bool:
     if user_id is None or company_id is None:
         return False
     try:
-        inspector = inspect(db.engine)
+        inspector = inspect(db.session.connection())
         if not inspector.has_table("roles") or not inspector.has_table("user_roles"):
             return False
         role_id = db.session.scalar(

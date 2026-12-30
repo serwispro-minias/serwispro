@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Użytkownicy firmy{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h3 mb-0">Użytkownicy</h1><a class="btn btn-primary" href="{{ url_for('users.create') }}">Dodaj
+        użytkownika</a>
+</div>
+<form method="get" class="row g-2 mb-3">
+    <div class="col-md-10"><input class="form-control" name="q" value="{{ query }}"
+            placeholder="Login, e-mail, imię lub nazwisko"></div>
+    <div class="col-md-2"><button class="btn btn-outline-primary w-100">Szukaj</button></div>
+</form>
+<div class="table-responsive">
+    <table class="table table-hover align-middle">
+        <thead>
+            <tr>
+                <th>Login</th>
+                <th>Imię i nazwisko</th>
+                <th>E-mail</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for user in users %}<tr>
+                <td>{{ user.login }}</td>
+                <td>{{ ((user.first_name or '') ~ ' ' ~ (user.last_name or '')).strip() or '-' }}</td>
+                <td>{{ user.email or '-' }}</td>
+                <td>{{ user.roles | map(attribute='name') | join(', ') or 'Brak roli' }}</td>
+                <td>{{ 'Aktywny' if user.is_active and not user.deleted_at else 'Nieaktywny' }}</td>
+                <td><a class="btn btn-sm btn-outline-primary"
+                        href="{{ url_for('users.edit', user_id=user.id) }}">Edytuj</a></td>
+            </tr>{% else %}<tr>
+                <td colspan="6" class="text-muted">Brak użytkowników.</td>
+            </tr>{% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

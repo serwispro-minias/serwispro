@@ -5,6 +5,8 @@ from decimal import Decimal
 from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
+from app.core.security import current_company_id
+
 from . import bp
 from .exceptions import CatalogNotFoundError, CatalogValidationError
 from .forms import (
@@ -33,8 +35,11 @@ from .service import (
 service = CatalogService()
 
 
-def _tenant() -> tuple[int | None, int | None, int | None]:
-    return tenant_catalog_context(current_user)
+def _tenant() -> tuple[int, int | None, int | None]:
+    company_id = current_company_id(current_user)
+    branch_id = getattr(current_user, "branch_id", None)
+    user_id = getattr(current_user, "id", None)
+    return company_id, branch_id, user_id
 
 
 def _paging() -> tuple[int, str]:
@@ -43,7 +48,9 @@ def _paging() -> tuple[int, str]:
     return page, query
 
 
-def _set_fk_choices(form: PartForm | MaterialForm | ServiceItemForm, company_id: int | None) -> None:
+def _set_fk_choices(
+    form: PartForm | MaterialForm | ServiceItemForm, company_id: int | None
+) -> None:
     supplier_choices = [(0, "---")] + service.supplier_choices(company_id=company_id)
     manufacturer_choices = [(0, "---")] + service.manufacturer_choices(company_id=company_id)
     vat_choices = service.vat_rate_choices(company_id=company_id)
@@ -53,7 +60,9 @@ def _set_fk_choices(form: PartForm | MaterialForm | ServiceItemForm, company_id:
         if isinstance(form, PartForm):
             form.category_id.choices = service.category_choices(company_id=company_id)
         else:
-            form.category_id.choices = [(0, "---")] + service.category_choices(company_id=company_id)
+            form.category_id.choices = [(0, "---")] + service.category_choices(
+                company_id=company_id
+            )
     if hasattr(form, "supplier_id"):
         form.supplier_id.choices = supplier_choices
     if hasattr(form, "manufacturer_id"):
@@ -66,12 +75,24 @@ def _set_fk_choices(form: PartForm | MaterialForm | ServiceItemForm, company_id:
 @login_required
 def index():
     company_id, _, _ = _tenant()
-    categories = service.list_entities(service.categories, page=1, per_page=1, company_id=company_id, query_text=None)
-    suppliers = service.list_entities(service.suppliers, page=1, per_page=1, company_id=company_id, query_text=None)
-    manufacturers = service.list_entities(service.manufacturers, page=1, per_page=1, company_id=company_id, query_text=None)
-    parts = service.list_entities(service.parts, page=1, per_page=1, company_id=company_id, query_text=None)
-    materials = service.list_entities(service.materials, page=1, per_page=1, company_id=company_id, query_text=None)
-    services_data = service.list_entities(service.services, page=1, per_page=1, company_id=company_id, query_text=None)
+    categories = service.list_entities(
+        service.categories, page=1, per_page=1, company_id=company_id, query_text=None
+    )
+    suppliers = service.list_entities(
+        service.suppliers, page=1, per_page=1, company_id=company_id, query_text=None
+    )
+    manufacturers = service.list_entities(
+        service.manufacturers, page=1, per_page=1, company_id=company_id, query_text=None
+    )
+    parts = service.list_entities(
+        service.parts, page=1, per_page=1, company_id=company_id, query_text=None
+    )
+    materials = service.list_entities(
+        service.materials, page=1, per_page=1, company_id=company_id, query_text=None
+    )
+    services_data = service.list_entities(
+        service.services, page=1, per_page=1, company_id=company_id, query_text=None
+    )
 
     return render_template(
         "catalog/index.html",
@@ -92,8 +113,12 @@ def categories_index():
     page, query = _paging()
     company_id, _, _ = _tenant()
     search_form = CatalogSearchForm(request.args, meta={"csrf": False})
-    data = service.list_entities(service.categories, page=page, per_page=20, company_id=company_id, query_text=query)
-    return render_template("catalog/categories_index.html", categories=data, q=query, search_form=search_form)
+    data = service.list_entities(
+        service.categories, page=page, per_page=20, company_id=company_id, query_text=query
+    )
+    return render_template(
+        "catalog/categories_index.html", categories=data, q=query, search_form=search_form
+    )
 
 
 @bp.route("/categories/create", methods=["GET", "POST"])
@@ -104,13 +129,17 @@ def categories_create():
 
     if form.validate_on_submit():
         try:
-            entity = service.create_entity(service.categories, form.data, company_id=company_id, branch_id=branch_id)
+            entity = service.create_entity(
+                service.categories, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Kategoria została utworzona.", "success")
             return redirect(url_for("catalog.categories_details", category_id=entity.id))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/categories_form.html", form=form, title="Nowa kategoria", entity=None)
+    return render_template(
+        "catalog/categories_form.html", form=form, title="Nowa kategoria", entity=None
+    )
 
 
 @bp.route("/categories/<int:category_id>")
@@ -142,7 +171,9 @@ def categories_edit(category_id: int):
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/categories_form.html", form=form, title="Edycja kategorii", entity=entity)
+    return render_template(
+        "catalog/categories_form.html", form=form, title="Edycja kategorii", entity=entity
+    )
 
 
 @bp.route("/categories/<int:category_id>/delete", methods=["POST"])
@@ -163,8 +194,12 @@ def suppliers_index():
     page, query = _paging()
     company_id, _, _ = _tenant()
     search_form = CatalogSearchForm(request.args, meta={"csrf": False})
-    data = service.list_entities(service.suppliers, page=page, per_page=20, company_id=company_id, query_text=query)
-    return render_template("catalog/suppliers_index.html", suppliers=data, q=query, search_form=search_form)
+    data = service.list_entities(
+        service.suppliers, page=page, per_page=20, company_id=company_id, query_text=query
+    )
+    return render_template(
+        "catalog/suppliers_index.html", suppliers=data, q=query, search_form=search_form
+    )
 
 
 @bp.route("/suppliers/create", methods=["GET", "POST"])
@@ -175,13 +210,17 @@ def suppliers_create():
 
     if form.validate_on_submit():
         try:
-            entity = service.create_entity(service.suppliers, form.data, company_id=company_id, branch_id=branch_id)
+            entity = service.create_entity(
+                service.suppliers, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Dostawca został utworzony.", "success")
             return redirect(url_for("catalog.suppliers_details", supplier_id=entity.id))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/suppliers_form.html", form=form, title="Nowy dostawca", entity=None)
+    return render_template(
+        "catalog/suppliers_form.html", form=form, title="Nowy dostawca", entity=None
+    )
 
 
 @bp.route("/suppliers/<int:supplier_id>")
@@ -213,7 +252,9 @@ def suppliers_edit(supplier_id: int):
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/suppliers_form.html", form=form, title="Edycja dostawcy", entity=entity)
+    return render_template(
+        "catalog/suppliers_form.html", form=form, title="Edycja dostawcy", entity=entity
+    )
 
 
 @bp.route("/suppliers/<int:supplier_id>/delete", methods=["POST"])
@@ -234,8 +275,12 @@ def manufacturers_index():
     page, query = _paging()
     company_id, _, _ = _tenant()
     search_form = CatalogSearchForm(request.args, meta={"csrf": False})
-    data = service.list_entities(service.manufacturers, page=page, per_page=20, company_id=company_id, query_text=query)
-    return render_template("catalog/manufacturers_index.html", manufacturers=data, q=query, search_form=search_form)
+    data = service.list_entities(
+        service.manufacturers, page=page, per_page=20, company_id=company_id, query_text=query
+    )
+    return render_template(
+        "catalog/manufacturers_index.html", manufacturers=data, q=query, search_form=search_form
+    )
 
 
 @bp.route("/manufacturers/create", methods=["GET", "POST"])
@@ -246,13 +291,17 @@ def manufacturers_create():
 
     if form.validate_on_submit():
         try:
-            entity = service.create_entity(service.manufacturers, form.data, company_id=company_id, branch_id=branch_id)
+            entity = service.create_entity(
+                service.manufacturers, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Producent został utworzony.", "success")
             return redirect(url_for("catalog.manufacturers_details", manufacturer_id=entity.id))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/manufacturers_form.html", form=form, title="Nowy producent", entity=None)
+    return render_template(
+        "catalog/manufacturers_form.html", form=form, title="Nowy producent", entity=None
+    )
 
 
 @bp.route("/manufacturers/<int:manufacturer_id>")
@@ -260,7 +309,9 @@ def manufacturers_create():
 def manufacturers_details(manufacturer_id: int):
     company_id, _, _ = _tenant()
     try:
-        entity = service.get_entity_or_404(service.manufacturers, manufacturer_id, company_id=company_id)
+        entity = service.get_entity_or_404(
+            service.manufacturers, manufacturer_id, company_id=company_id
+        )
     except CatalogNotFoundError:
         abort(404)
     return render_template("catalog/manufacturers_details.html", entity=entity)
@@ -271,20 +322,28 @@ def manufacturers_details(manufacturer_id: int):
 def manufacturers_edit(manufacturer_id: int):
     company_id, _, _ = _tenant()
     try:
-        entity = service.get_entity_or_404(service.manufacturers, manufacturer_id, company_id=company_id)
+        entity = service.get_entity_or_404(
+            service.manufacturers, manufacturer_id, company_id=company_id
+        )
     except CatalogNotFoundError:
         abort(404)
 
     form = ManufacturerForm(obj=entity)
     if form.validate_on_submit():
         try:
-            service.update_entity(service.manufacturers, manufacturer_id, form.data, company_id=company_id)
+            service.update_entity(
+                service.manufacturers, manufacturer_id, form.data, company_id=company_id
+            )
             flash("Producent został zaktualizowany.", "success")
-            return redirect(url_for("catalog.manufacturers_details", manufacturer_id=manufacturer_id))
+            return redirect(
+                url_for("catalog.manufacturers_details", manufacturer_id=manufacturer_id)
+            )
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/manufacturers_form.html", form=form, title="Edycja producenta", entity=entity)
+    return render_template(
+        "catalog/manufacturers_form.html", form=form, title="Edycja producenta", entity=entity
+    )
 
 
 @bp.route("/manufacturers/<int:manufacturer_id>/delete", methods=["POST"])
@@ -305,8 +364,12 @@ def vat_rates_index():
     page, query = _paging()
     company_id, _, _ = _tenant()
     search_form = CatalogSearchForm(request.args, meta={"csrf": False})
-    data = service.list_entities(service.vat_rates, page=page, per_page=20, company_id=company_id, query_text=query)
-    return render_template("catalog/vat_rates_index.html", vat_rates=data, q=query, search_form=search_form)
+    data = service.list_entities(
+        service.vat_rates, page=page, per_page=20, company_id=company_id, query_text=query
+    )
+    return render_template(
+        "catalog/vat_rates_index.html", vat_rates=data, q=query, search_form=search_form
+    )
 
 
 @bp.route("/vat-rates/create", methods=["GET", "POST"])
@@ -317,13 +380,17 @@ def vat_rates_create():
 
     if form.validate_on_submit():
         try:
-            service.create_entity(service.vat_rates, form.data, company_id=company_id, branch_id=branch_id)
+            service.create_entity(
+                service.vat_rates, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Stawka VAT została utworzona.", "success")
             return redirect(url_for("catalog.vat_rates_index"))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/vat_rates_form.html", form=form, title="Nowa stawka VAT", entity=None)
+    return render_template(
+        "catalog/vat_rates_form.html", form=form, title="Nowa stawka VAT", entity=None
+    )
 
 
 @bp.route("/vat-rates/<int:vat_rate_id>/edit", methods=["GET", "POST"])
@@ -344,7 +411,9 @@ def vat_rates_edit(vat_rate_id: int):
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/vat_rates_form.html", form=form, title="Edycja stawki VAT", entity=entity)
+    return render_template(
+        "catalog/vat_rates_form.html", form=form, title="Edycja stawki VAT", entity=entity
+    )
 
 
 @bp.route("/vat-rates/<int:vat_rate_id>/delete", methods=["POST"])
@@ -368,9 +437,26 @@ def parts_index():
     category_id = request.args.get("category_id", type=int) or None
     sort_by = request.args.get("sort_by") or "name"
     sort_dir = request.args.get("sort_dir") or "asc"
-    data = service.parts.list_paginated(page=page, per_page=20, company_id=company_id, query_text=query, category_id=category_id, sort_by=sort_by, sort_dir=sort_dir)
+    data = service.parts.list_paginated(
+        page=page,
+        per_page=20,
+        company_id=company_id,
+        query_text=query,
+        category_id=category_id,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
     category_choices = [(0, "Wszystkie")] + service.category_choices(company_id=company_id)
-    return render_template("catalog/parts_index.html", parts=data, q=query, search_form=search_form, category_choices=category_choices, selected_category_id=category_id, sort_by=sort_by, sort_dir=sort_dir)
+    return render_template(
+        "catalog/parts_index.html",
+        parts=data,
+        q=query,
+        search_form=search_form,
+        category_choices=category_choices,
+        selected_category_id=category_id,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+    )
 
 
 @bp.route("/parts/search")
@@ -383,26 +469,30 @@ def parts_search():
     if not query_text or (len(query_text) < 2 and not query_text.isdigit()):
         return jsonify({"items": []})
     requested_limit = request.args.get("limit", 20, type=int) or 20
-    rows = service.parts.search(company_id=company_id, query_text=query_text, limit=max(1, min(requested_limit, 100)))
-    return jsonify({
-        "items": [
-            {
-                "id": row.id,
-                "code": row.code,
-                "name": row.name,
-                "url": url_for("catalog.parts_details", part_id=row.id),
-                "barcode": row.barcode,
-                "category": row.category.name if row.category else None,
-                "current_stock": row.current_stock,
-                "purchase_price_net": f"{row.purchase_price_net:.2f}",
-                "sale_price_net": f"{row.sale_price_net:.2f}",
-                "vat_id": row.vat_id,
-                "vat_code": row.vat.code if row.vat else None,
-                "vat_rate": f"{row.vat.rate:.2f}" if row.vat else "0.00",
-            }
-            for row in rows
-        ]
-    })
+    rows = service.parts.search(
+        company_id=company_id, query_text=query_text, limit=max(1, min(requested_limit, 100))
+    )
+    return jsonify(
+        {
+            "items": [
+                {
+                    "id": row.id,
+                    "code": row.code,
+                    "name": row.name,
+                    "url": url_for("catalog.parts_details", part_id=row.id),
+                    "barcode": row.barcode,
+                    "category": row.category.name if row.category else None,
+                    "current_stock": row.current_stock,
+                    "purchase_price_net": f"{row.purchase_price_net:.2f}",
+                    "sale_price_net": f"{row.sale_price_net:.2f}",
+                    "vat_id": row.vat_id,
+                    "vat_code": row.vat.code if row.vat else None,
+                    "vat_rate": f"{row.vat.rate:.2f}" if row.vat else "0.00",
+                }
+                for row in rows
+            ]
+        }
+    )
 
 
 @bp.route("/parts/create", methods=["GET", "POST"])
@@ -422,7 +512,9 @@ def parts_create():
         try:
             if request.args.get("return_to") == "goods_receipt":
                 form.current_stock.data = 0
-            entity = service.create_entity(service.parts, form.data, company_id=company_id, branch_id=branch_id)
+            entity = service.create_entity(
+                service.parts, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Część została utworzona.", "success")
             if request.args.get("return_to") == "goods_receipt":
                 return redirect(url_for("goods_receipts.create_manual", new_item_id=entity.id))
@@ -464,13 +556,17 @@ def parts_edit(part_id: int):
 
     if form.validate_on_submit():
         try:
-            service.update_entity(service.parts, part_id, form.data, company_id=company_id, branch_id=branch_id)
+            service.update_entity(
+                service.parts, part_id, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Część została zaktualizowana.", "success")
             return redirect(url_for("catalog.parts_details", part_id=part_id))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/parts_form.html", form=form, title="Edycja części", entity=entity)
+    return render_template(
+        "catalog/parts_form.html", form=form, title="Edycja części", entity=entity
+    )
 
 
 @bp.route("/parts/<int:part_id>/delete", methods=["POST"])
@@ -522,8 +618,12 @@ def materials_index():
     page, query = _paging()
     company_id, _, _ = _tenant()
     search_form = CatalogSearchForm(request.args, meta={"csrf": False})
-    data = service.list_entities(service.materials, page=page, per_page=20, company_id=company_id, query_text=query)
-    return render_template("catalog/materials_index.html", materials=data, q=query, search_form=search_form)
+    data = service.list_entities(
+        service.materials, page=page, per_page=20, company_id=company_id, query_text=query
+    )
+    return render_template(
+        "catalog/materials_index.html", materials=data, q=query, search_form=search_form
+    )
 
 
 @bp.route("/materials/create", methods=["GET", "POST"])
@@ -545,13 +645,17 @@ def materials_create():
 
     if form.validate_on_submit():
         try:
-            entity = service.create_entity(service.materials, form.data, company_id=company_id, branch_id=branch_id)
+            entity = service.create_entity(
+                service.materials, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Materiał został utworzony.", "success")
             return redirect(url_for("catalog.materials_details", material_id=entity.id))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/materials_form.html", form=form, title="Nowy materiał", entity=None)
+    return render_template(
+        "catalog/materials_form.html", form=form, title="Nowy materiał", entity=None
+    )
 
 
 @bp.route("/materials/<int:material_id>")
@@ -564,7 +668,9 @@ def materials_details(material_id: int):
         abort(404)
 
     movement_form = StockMovementForm()
-    return render_template("catalog/materials_details.html", entity=entity, movement_form=movement_form)
+    return render_template(
+        "catalog/materials_details.html", entity=entity, movement_form=movement_form
+    )
 
 
 @bp.route("/materials/<int:material_id>/edit", methods=["GET", "POST"])
@@ -587,13 +693,21 @@ def materials_edit(material_id: int):
 
     if form.validate_on_submit():
         try:
-            service.update_entity(service.materials, material_id, form.data, company_id=company_id, branch_id=branch_id)
+            service.update_entity(
+                service.materials,
+                material_id,
+                form.data,
+                company_id=company_id,
+                branch_id=branch_id,
+            )
             flash("Materiał został zaktualizowany.", "success")
             return redirect(url_for("catalog.materials_details", material_id=material_id))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/materials_form.html", form=form, title="Edycja materiału", entity=entity)
+    return render_template(
+        "catalog/materials_form.html", form=form, title="Edycja materiału", entity=entity
+    )
 
 
 @bp.route("/materials/<int:material_id>/delete", methods=["POST"])
@@ -642,6 +756,7 @@ def materials_add_movement(material_id: int):
 def _assert_stock_adjustment_permission():
     from app.stock_issues.exceptions import StockIssuePermissionError
     from app.stock_issues.service import stock_issue_service
+
     try:
         stock_issue_service._assert_manage(current_user)
     except StockIssuePermissionError:
@@ -654,8 +769,12 @@ def services_index():
     page, query = _paging()
     company_id, _, _ = _tenant()
     search_form = CatalogSearchForm(request.args, meta={"csrf": False})
-    data = service.list_entities(service.services, page=page, per_page=20, company_id=company_id, query_text=query)
-    return render_template("catalog/services_index.html", services_data=data, q=query, search_form=search_form)
+    data = service.list_entities(
+        service.services, page=page, per_page=20, company_id=company_id, query_text=query
+    )
+    return render_template(
+        "catalog/services_index.html", services_data=data, q=query, search_form=search_form
+    )
 
 
 @bp.route("/services/create", methods=["GET", "POST"])
@@ -674,13 +793,17 @@ def services_create():
 
     if form.validate_on_submit():
         try:
-            entity = service.create_entity(service.services, form.data, company_id=company_id, branch_id=branch_id)
+            entity = service.create_entity(
+                service.services, form.data, company_id=company_id, branch_id=branch_id
+            )
             flash("Usługa została utworzona.", "success")
             return redirect(url_for("catalog.services_details", service_id=entity.id))
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/services_form.html", form=form, title="Nowa usługa", entity=None)
+    return render_template(
+        "catalog/services_form.html", form=form, title="Nowa usługa", entity=None
+    )
 
 
 @bp.route("/services/<int:service_id>")
@@ -717,7 +840,9 @@ def services_edit(service_id: int):
         except CatalogValidationError as exc:
             flash(str(exc), "danger")
 
-    return render_template("catalog/services_form.html", form=form, title="Edycja usługi", entity=entity)
+    return render_template(
+        "catalog/services_form.html", form=form, title="Edycja usługi", entity=entity
+    )
 
 
 @bp.route("/services/<int:service_id>/delete", methods=["POST"])
@@ -738,7 +863,9 @@ def order_catalog(order_id: int):
     company_id, branch_id, _ = _tenant()
 
     try:
-        summary = service.get_order_catalog_summary(order_id=order_id, company_id=company_id, branch_id=branch_id)
+        summary = service.get_order_catalog_summary(
+            order_id=order_id, company_id=company_id, branch_id=branch_id
+        )
     except CatalogNotFoundError:
         abort(404)
 
@@ -770,6 +897,7 @@ def order_reserve_part(order_id: int):
     from app.orders.item_service import ServiceOrderItemError, ServiceOrderItemService
     from app.stock_issues.exceptions import StockIssueError
     from app.stock_issues.service import stock_issue_service
+
     try:
         stock_issue_service._assert_view(current_user)
     except StockIssueError:
@@ -784,14 +912,21 @@ def order_reserve_part(order_id: int):
     try:
         item = ServiceOrderItemService().add_item(
             order_id=order_id,
-            item_type="PART", item_id=form.part_id.data,
-            quantity_raw=form.quantity.data, unit_price_net_raw=None,
-            discount_percent_raw=None, notes=None, reserve=True,
+            item_type="PART",
+            item_id=form.part_id.data,
+            quantity_raw=form.quantity.data,
+            unit_price_net_raw=None,
+            discount_percent_raw=None,
+            notes=None,
+            reserve=True,
             user_id=user_id,
             company_id=company_id,
             branch_id=branch_id,
         )
-        flash("Pozycja i dostępna rezerwacja zostały zapisane w zleceniu. Braki są widoczne w zapotrzebowaniach.", "success")
+        flash(
+            "Pozycja i dostępna rezerwacja zostały zapisane w zleceniu. Braki są widoczne w zapotrzebowaniach.",
+            "success",
+        )
     except (CatalogNotFoundError, CatalogValidationError, ServiceOrderItemError) as exc:
         flash(str(exc), "danger")
 
@@ -805,6 +940,7 @@ def order_issue_material(order_id: int):
     from app.orders.item_service import ServiceOrderItemError, ServiceOrderItemService
     from app.stock_issues.exceptions import StockIssueError
     from app.stock_issues.service import stock_issue_service
+
     try:
         stock_issue_service._assert_manage(current_user)
     except StockIssueError:
@@ -818,13 +954,32 @@ def order_issue_material(order_id: int):
 
     try:
         item_service = ServiceOrderItemService()
-        item = item_service.add_item(order_id=order_id, item_type="MATERIAL", item_id=form.material_id.data,
-            quantity_raw=form.quantity.data, unit_price_net_raw=None, discount_percent_raw=None,
-            notes=None, reserve=False, user_id=user_id, company_id=company_id, branch_id=branch_id)
-        issue = item_service.mark_used(order_id=order_id, item_id=item.id, quantity_raw=form.quantity.data,
-            company_id=company_id, branch_id=branch_id, user_id=user_id, actor=current_user,
-            expected_version=item.version)
-        flash("Przygotowano roboczy RW materiału. Stan zmieni się dopiero po księgowaniu.", "success")
+        item = item_service.add_item(
+            order_id=order_id,
+            item_type="MATERIAL",
+            item_id=form.material_id.data,
+            quantity_raw=form.quantity.data,
+            unit_price_net_raw=None,
+            discount_percent_raw=None,
+            notes=None,
+            reserve=False,
+            user_id=user_id,
+            company_id=company_id,
+            branch_id=branch_id,
+        )
+        issue = item_service.mark_used(
+            order_id=order_id,
+            item_id=item.id,
+            quantity_raw=form.quantity.data,
+            company_id=company_id,
+            branch_id=branch_id,
+            user_id=user_id,
+            actor=current_user,
+            expected_version=item.version,
+        )
+        flash(
+            "Przygotowano roboczy RW materiału. Stan zmieni się dopiero po księgowaniu.", "success"
+        )
         return redirect(url_for("stock_issues.details", issue_id=issue.id))
     except (CatalogNotFoundError, CatalogValidationError, ServiceOrderItemError) as exc:
         flash(str(exc), "danger")
@@ -864,6 +1019,7 @@ def order_auto_issue_materials(order_id: int):
     company_id, branch_id, user_id = _tenant()
     from app.stock_issues.exceptions import StockIssueError
     from app.stock_issues.service import stock_issue_service
+
     try:
         stock_issue_service._assert_manage(current_user)
     except StockIssueError:
@@ -876,5 +1032,8 @@ def order_auto_issue_materials(order_id: int):
     order = service.stock.get_service_order(order_id, company_id=company_id, branch_id=branch_id)
     if order is None:
         abort(404)
-    flash("Materiały rozlicz w zakładce Części i usługi przez jawnie księgowany RW. Automatyczny odpis nie jest wykonywany.", "info")
+    flash(
+        "Materiały rozlicz w zakładce Części i usługi przez jawnie księgowany RW. Automatyczny odpis nie jest wykonywany.",
+        "info",
+    )
     return redirect(url_for("orders.details", order_id=order_id, tab="items"))

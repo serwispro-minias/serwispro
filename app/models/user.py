@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, List
 
 from flask_login import UserMixin
-from sqlalchemy import DateTime, Integer, String
+from sqlalchemy import DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import BaseTenantModel
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from app.models.audit_log import AuditLog
     from app.models.company import Company
     from app.models.role import Role
+    from app.models.user_permission import UserPermission
     from app.models.user_role import UserRole
 
 
@@ -32,11 +33,21 @@ class User(BaseTenantModel, UserMixin):
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    company_id: Mapped[int | None] = mapped_column(ForeignKey("companies.id"), nullable=True)
 
     company: Mapped["Company | None"] = relationship("Company", back_populates="users")
-    roles: Mapped[List["Role"]] = relationship("Role", secondary="user_roles", back_populates="users", lazy="select")
-    user_roles: Mapped[List["UserRole"]] = relationship("UserRole", back_populates="user", lazy="select")
-    audit_logs: Mapped[List["AuditLog"]] = relationship("AuditLog", back_populates="user", lazy="select")
+    roles: Mapped[List["Role"]] = relationship(
+        "Role", secondary="user_roles", back_populates="users", lazy="select"
+    )
+    user_roles: Mapped[List["UserRole"]] = relationship(
+        "UserRole", back_populates="user", lazy="select"
+    )
+    user_permissions: Mapped[List["UserPermission"]] = relationship(
+        "UserPermission", back_populates="user", lazy="select"
+    )
+    audit_logs: Mapped[List["AuditLog"]] = relationship(
+        "AuditLog", back_populates="user", lazy="select"
+    )
 
     def __repr__(self) -> str:
         return self.login

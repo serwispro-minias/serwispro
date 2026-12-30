@@ -3,17 +3,18 @@ from __future__ import annotations
 from flask import abort, flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
+from app.core.security import current_company_id
+
 from . import bp
 from .exceptions import WorkflowValidationError
 from .forms import WorkflowStatusForm, WorkflowTransitionForm
 from .service import WorkflowService
 
-
 service = WorkflowService()
 
 
-def _company_id() -> int | None:
-    return getattr(current_user, "company_id", None)
+def _company_id() -> int:
+    return current_company_id(current_user)
 
 
 def _branch_id() -> int | None:
@@ -21,7 +22,10 @@ def _branch_id() -> int | None:
 
 
 def _is_admin() -> bool:
-    return any((role.name or "").strip().lower() == "administrator" for role in getattr(current_user, "roles", []))
+    return any(
+        (role.name or "").strip().lower() == "administrator"
+        for role in getattr(current_user, "roles", [])
+    )
 
 
 def _status_choices(company_id: int, branch_id: int | None) -> list[tuple[str, str]]:
@@ -38,7 +42,9 @@ def index():
     if not _is_admin():
         abort(403)
 
-    service.ensure_default_workflow(company_id=company_id, branch_id=branch_id, user_id=getattr(current_user, "id", None))
+    service.ensure_default_workflow(
+        company_id=company_id, branch_id=branch_id, user_id=getattr(current_user, "id", None)
+    )
 
     status_form = WorkflowStatusForm()
     transition_form = WorkflowTransitionForm()
@@ -129,6 +135,8 @@ def seed_defaults():
     if not _is_admin():
         abort(403)
 
-    service.ensure_default_workflow(company_id=company_id, branch_id=branch_id, user_id=getattr(current_user, "id", None))
+    service.ensure_default_workflow(
+        company_id=company_id, branch_id=branch_id, user_id=getattr(current_user, "id", None)
+    )
     flash("Workflow domyślny jest dostępny.", "success")
     return redirect(url_for("workflow.index"))

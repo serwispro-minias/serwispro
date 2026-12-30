@@ -5,8 +5,14 @@ from pathlib import Path
 from flask import abort, current_app, flash, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
 
+from app.core.security import current_company_id
+
 from . import bp
-from .exceptions import ServiceTaskNotFoundError, ServiceTaskPermissionError, ServiceTaskValidationError
+from .exceptions import (
+    ServiceTaskNotFoundError,
+    ServiceTaskPermissionError,
+    ServiceTaskValidationError,
+)
 from .forms import (
     ServiceTaskAttachmentForm,
     ServiceTaskCommentForm,
@@ -20,8 +26,8 @@ from .service import ServiceTaskService
 service = ServiceTaskService()
 
 
-def _company_id() -> int | None:
-    return getattr(current_user, "company_id", None)
+def _company_id() -> int:
+    return current_company_id(current_user)
 
 
 def _branch_id() -> int | None:
@@ -35,8 +41,17 @@ def _upload_root() -> Path:
     return (Path(bp.root_path).parent.parent / "uploads").resolve()
 
 
-def _prepare_task_form(form: ServiceTaskForm, *, order_id: int, company_id: int, branch_id: int | None, exclude_task_id: int | None = None) -> None:
-    form.assigned_to.choices = service.get_technician_choices(company_id=company_id, branch_id=branch_id)
+def _prepare_task_form(
+    form: ServiceTaskForm,
+    *,
+    order_id: int,
+    company_id: int,
+    branch_id: int | None,
+    exclude_task_id: int | None = None,
+) -> None:
+    form.assigned_to.choices = service.get_technician_choices(
+        company_id=company_id, branch_id=branch_id
+    )
     form.parent_task_id.choices = service.get_parent_task_choices(
         order_id=order_id,
         company_id=company_id,
@@ -52,12 +67,16 @@ def index():
     if company_id is None:
         abort(404)
 
-    dashboard = service.build_dashboard(company_id=company_id, branch_id=_branch_id(), actor=current_user)
+    dashboard = service.build_dashboard(
+        company_id=company_id, branch_id=_branch_id(), actor=current_user
+    )
 
     filter_form = ServiceTaskFilterForm(request.args, meta={"csrf": False})
     filter_form.status.choices = [("", "Wszystkie")] + service.get_status_choices()
     filter_form.priority.choices = [("", "Wszystkie")] + service.get_priority_choices()
-    filter_form.assigned_to.choices = [(0, "Wszyscy")] + service.get_technician_choices(company_id=company_id, branch_id=_branch_id())[1:]
+    filter_form.assigned_to.choices = [(0, "Wszyscy")] + service.get_technician_choices(
+        company_id=company_id, branch_id=_branch_id()
+    )[1:]
 
     q = (request.args.get("q") or "").strip() or None
     selected_status = (request.args.get("status") or "").strip() or None
@@ -95,7 +114,9 @@ def order_tasks(order_id: int):
         abort(404)
 
     try:
-        tasks = service.list_for_order(order_id=order_id, company_id=company_id, branch_id=_branch_id(), actor=current_user)
+        tasks = service.list_for_order(
+            order_id=order_id, company_id=company_id, branch_id=_branch_id(), actor=current_user
+        )
     except (ServiceTaskNotFoundError, ServiceTaskPermissionError) as exc:
         flash(str(exc), "danger")
         return redirect(url_for("orders.index"))
@@ -130,7 +151,11 @@ def create(order_id: int):
                 actor=current_user,
                 data=dict(form.data),
             )
-        except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+        except (
+            ServiceTaskValidationError,
+            ServiceTaskPermissionError,
+            ServiceTaskNotFoundError,
+        ) as exc:
             flash(str(exc), "danger")
         else:
             flash("Zadanie zostało utworzone.", "success")
@@ -148,7 +173,9 @@ def details(task_id: int):
         abort(404)
 
     try:
-        task = service.get_task(task_id=task_id, company_id=company_id, branch_id=branch_id, actor=current_user)
+        task = service.get_task(
+            task_id=task_id, company_id=company_id, branch_id=branch_id, actor=current_user
+        )
     except (ServiceTaskNotFoundError, ServiceTaskPermissionError) as exc:
         flash(str(exc), "danger")
         return redirect(url_for("technician_tasks.index"))
@@ -181,7 +208,9 @@ def edit(task_id: int):
         abort(404)
 
     try:
-        task = service.get_task(task_id=task_id, company_id=company_id, branch_id=branch_id, actor=current_user)
+        task = service.get_task(
+            task_id=task_id, company_id=company_id, branch_id=branch_id, actor=current_user
+        )
     except (ServiceTaskNotFoundError, ServiceTaskPermissionError) as exc:
         flash(str(exc), "danger")
         return redirect(url_for("technician_tasks.index"))
@@ -204,13 +233,19 @@ def edit(task_id: int):
                 actor=current_user,
                 data=dict(form.data),
             )
-        except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+        except (
+            ServiceTaskValidationError,
+            ServiceTaskPermissionError,
+            ServiceTaskNotFoundError,
+        ) as exc:
             flash(str(exc), "danger")
         else:
             flash("Zadanie zostało zaktualizowane.", "success")
             return redirect(url_for("technician_tasks.details", task_id=task.id))
 
-    return render_template("tasks/form.html", form=form, title="Edycja zadania", order_id=task.service_order_id)
+    return render_template(
+        "tasks/form.html", form=form, title="Edycja zadania", order_id=task.service_order_id
+    )
 
 
 @bp.route("/<int:task_id>/delete", methods=["POST"])
@@ -221,9 +256,17 @@ def delete(task_id: int):
         abort(404)
 
     try:
-        task = service.get_task(task_id=task_id, company_id=company_id, branch_id=_branch_id(), actor=current_user)
-        service.delete_task(task_id=task_id, company_id=company_id, branch_id=_branch_id(), actor=current_user)
-    except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+        task = service.get_task(
+            task_id=task_id, company_id=company_id, branch_id=_branch_id(), actor=current_user
+        )
+        service.delete_task(
+            task_id=task_id, company_id=company_id, branch_id=_branch_id(), actor=current_user
+        )
+    except (
+        ServiceTaskValidationError,
+        ServiceTaskPermissionError,
+        ServiceTaskNotFoundError,
+    ) as exc:
         flash(str(exc), "danger")
         return redirect(url_for("technician_tasks.index"))
 
@@ -253,7 +296,11 @@ def change_status(task_id: int):
             branch_id=_branch_id(),
             actor=current_user,
         )
-    except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+    except (
+        ServiceTaskValidationError,
+        ServiceTaskPermissionError,
+        ServiceTaskNotFoundError,
+    ) as exc:
         flash(str(exc), "danger")
     else:
         flash("Status zadania został zaktualizowany.", "success")
@@ -281,7 +328,11 @@ def add_comment(task_id: int):
             branch_id=_branch_id(),
             actor=current_user,
         )
-    except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+    except (
+        ServiceTaskValidationError,
+        ServiceTaskPermissionError,
+        ServiceTaskNotFoundError,
+    ) as exc:
         flash(str(exc), "danger")
     else:
         flash("Komentarz dodany.", "success")
@@ -310,7 +361,11 @@ def add_attachment(task_id: int):
             branch_id=_branch_id(),
             actor=current_user,
         )
-    except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+    except (
+        ServiceTaskValidationError,
+        ServiceTaskPermissionError,
+        ServiceTaskNotFoundError,
+    ) as exc:
         flash(str(exc), "danger")
     else:
         flash("Załącznik dodany.", "success")
@@ -334,7 +389,11 @@ def download_attachment(task_id: int, attachment_id: int):
             actor=current_user,
         )
         path = service.resolve_attachment_path(upload_root=_upload_root(), attachment=attachment)
-    except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+    except (
+        ServiceTaskValidationError,
+        ServiceTaskPermissionError,
+        ServiceTaskNotFoundError,
+    ) as exc:
         flash(str(exc), "danger")
         return redirect(url_for("technician_tasks.details", task_id=task_id))
 
@@ -389,7 +448,11 @@ def time_action(task_id: int, action: str):
             )
         else:
             raise ServiceTaskValidationError("Nieprawidłowa akcja czasu pracy.")
-    except (ServiceTaskValidationError, ServiceTaskPermissionError, ServiceTaskNotFoundError) as exc:
+    except (
+        ServiceTaskValidationError,
+        ServiceTaskPermissionError,
+        ServiceTaskNotFoundError,
+    ) as exc:
         flash(str(exc), "danger")
     else:
         flash("Czas pracy został zapisany.", "success")

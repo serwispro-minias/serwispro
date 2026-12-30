@@ -27,8 +27,9 @@ class CustomerRepository:
 
     def _active_filters(self, company_id: int | None = None) -> list[Any]:
         filters: list[Any] = [Customer.is_active.is_(True)]
-        if company_id is not None:
-            filters.append(Customer.company_id == company_id)
+        if company_id is None:
+            return [*filters, Customer.id == -1]
+        filters.append(Customer.company_id == company_id)
         return filters
 
     def get_by_id(self, customer_id: int, company_id: int | None = None) -> Optional[Customer]:
@@ -42,17 +43,13 @@ class CustomerRepository:
     def get_by_uuid(self, uuid: str, company_id: int | None = None) -> Optional[Customer]:
         """Return an active customer by UUID."""
         return db.session.scalars(
-            select(Customer)
-            .where(Customer.uuid == uuid)
-            .where(*self._active_filters(company_id))
+            select(Customer).where(Customer.uuid == uuid).where(*self._active_filters(company_id))
         ).one_or_none()
 
     def get_all(self, company_id: int | None = None) -> List[Customer]:
         """Return all active customers."""
         return db.session.scalars(
-            select(Customer)
-            .where(*self._active_filters(company_id))
-            .order_by(Customer.id)
+            select(Customer).where(*self._active_filters(company_id)).order_by(Customer.id)
         ).all()
 
     def paginate(
@@ -93,9 +90,16 @@ class CustomerRepository:
         per_page = max(per_page, 1)
         filters = self._active_filters(company_id)
         search_clause = contextual_search(
-            Company.name, Customer.full_name, Customer.short_name,
-            Customer.first_name, Customer.last_name, Customer.city,
-            Customer.nip, Customer.phone, Customer.email, query=query,
+            Company.name,
+            Customer.full_name,
+            Customer.short_name,
+            Customer.first_name,
+            Customer.last_name,
+            Customer.city,
+            Customer.nip,
+            Customer.phone,
+            Customer.email,
+            query=query,
         )
         count_query = (
             select(func.count())
@@ -161,17 +165,32 @@ class CustomerRepository:
 
     def exists_by_nip(self, nip: str, company_id: int | None = None) -> bool:
         """Return True if an active customer exists with the given NIP."""
-        query = select(func.count()).select_from(Customer).where(Customer.nip == nip).where(*self._active_filters(company_id))
+        query = (
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.nip == nip)
+            .where(*self._active_filters(company_id))
+        )
         return db.session.scalar(query) > 0
 
     def exists_by_email(self, email: str, company_id: int | None = None) -> bool:
         """Return True if an active customer exists with the given email."""
-        query = select(func.count()).select_from(Customer).where(Customer.email == email).where(*self._active_filters(company_id))
+        query = (
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.email == email)
+            .where(*self._active_filters(company_id))
+        )
         return db.session.scalar(query) > 0
 
     def exists_by_phone(self, phone: str, company_id: int | None = None) -> bool:
         """Return True if an active customer exists with the given phone."""
-        query = select(func.count()).select_from(Customer).where(Customer.phone == phone).where(*self._active_filters(company_id))
+        query = (
+            select(func.count())
+            .select_from(Customer)
+            .where(Customer.phone == phone)
+            .where(*self._active_filters(company_id))
+        )
         return db.session.scalar(query) > 0
 
     def exists_by_nip_except_id(
@@ -181,13 +200,16 @@ class CustomerRepository:
         company_id: int | None = None,
     ) -> bool:
         """Return True if another active customer uses the same NIP."""
-        return db.session.scalar(
-            select(func.count())
-            .select_from(Customer)
-            .where(Customer.nip == nip)
-            .where(Customer.id != exclude_id)
-            .where(*self._active_filters(company_id))
-        ) > 0
+        return (
+            db.session.scalar(
+                select(func.count())
+                .select_from(Customer)
+                .where(Customer.nip == nip)
+                .where(Customer.id != exclude_id)
+                .where(*self._active_filters(company_id))
+            )
+            > 0
+        )
 
     def exists_by_email_except_id(
         self,
@@ -196,13 +218,16 @@ class CustomerRepository:
         company_id: int | None = None,
     ) -> bool:
         """Return True if another active customer uses the same email."""
-        return db.session.scalar(
-            select(func.count())
-            .select_from(Customer)
-            .where(Customer.email == email)
-            .where(Customer.id != exclude_id)
-            .where(*self._active_filters(company_id))
-        ) > 0
+        return (
+            db.session.scalar(
+                select(func.count())
+                .select_from(Customer)
+                .where(Customer.email == email)
+                .where(Customer.id != exclude_id)
+                .where(*self._active_filters(company_id))
+            )
+            > 0
+        )
 
     def exists_by_phone_except_id(
         self,
@@ -211,18 +236,22 @@ class CustomerRepository:
         company_id: int | None = None,
     ) -> bool:
         """Return True if another active customer uses the same phone."""
-        return db.session.scalar(
-            select(func.count())
-            .select_from(Customer)
-            .where(Customer.phone == phone)
-            .where(Customer.id != exclude_id)
-            .where(*self._active_filters(company_id))
-        ) > 0
+        return (
+            db.session.scalar(
+                select(func.count())
+                .select_from(Customer)
+                .where(Customer.phone == phone)
+                .where(Customer.id != exclude_id)
+                .where(*self._active_filters(company_id))
+            )
+            > 0
+        )
 
     def count(self, company_id: int | None = None) -> int:
         """Return the total count of active customers."""
-        return db.session.scalar(
-            select(func.count())
-            .select_from(Customer).where(*self._active_filters(company_id))
-        ) or 0
-
+        return (
+            db.session.scalar(
+                select(func.count()).select_from(Customer).where(*self._active_filters(company_id))
+            )
+            or 0
+        )

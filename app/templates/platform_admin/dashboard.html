@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block title %}Administracja platformy{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h1 class="h3 mb-1">Administracja platformy</h1>
+        <div class="text-muted">Konta platformowe i firmy SerwisPRO</div>
+    </div>
+    <a class="btn btn-outline-primary" href="{{ url_for('platform_admin.companies') }}">Zarządzaj firmami</a>
+</div>
+<div class="row g-3 mb-4">
+    {% for label, value in [('Wszystkie firmy', companies_total), ('Aktywne firmy', companies_active), ('Nieaktywne
+    firmy', companies_inactive), ('Użytkownicy firm', users_total)] %}
+    <div class="col-12 col-sm-6 col-xl-3">
+        <div class="card h-100">
+            <div class="card-body">
+                <div class="text-muted small">{{ label }}</div>
+                <div class="display-6">{{ value }}</div>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+<div class="card">
+    <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h2 class="h5 mb-0">Ostatnio dodane firmy</h2>
+            <a class="btn btn-sm btn-primary" href="{{ url_for('platform_admin.company_create') }}">Dodaj firmę</a>
+        </div>
+        {% if recent_companies %}
+        <div class="table-responsive">
+            <table class="table table-sm align-middle mb-0">
+                <thead>
+                    <tr>
+                        <th>Firma</th>
+                        <th>NIP</th>
+                        <th>Status</th>
+                        <th>Dodano</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>{% for company in recent_companies %}<tr>
+                        <td>{{ company.name }}</td>
+                        <td>{{ company.nip or '-' }}</td>
+                        <td>{{ 'Aktywna' if company.is_active else 'Nieaktywna' }}</td>
+                        <td>{{ company.created_at.strftime('%Y-%m-%d %H:%M') if company.created_at else '-' }}</td>
+                        <td><a href="{{ url_for('platform_admin.company_details', company_id=company.id) }}">Otwórz</a>
+                        </td>
+                    </tr>{% endfor %}</tbody>
+            </table>
+        </div>
+        {% else %}<p class="text-muted mb-0">Brak firm.</p>{% endif %}
+    </div>
+</div>
+{% endblock %}

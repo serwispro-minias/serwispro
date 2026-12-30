@@ -1,30 +1,87 @@
 {% extends "base.html" %}
-
 {% block title %}{{ title }}{% endblock %}
-
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h1 class="h3 mb-0">{{ title }}</h1>
     <a class="btn btn-outline-secondary" href="{{ url_for('part_demands.index') }}">Powrót</a>
 </div>
-
 <div class="card">
     <div class="card-body">
-        <form method="post" data-shortcut-save>
-            {{ form.hidden_tag() }}
+        <form method="post" action="{{ order_action or request.path }}" data-shortcut-save>
+            {{ form.csrf_token }}
             <div class="row g-3">
-                <div class="col-md-4">{{ form.service_order_id.label(class="form-label") }}{{
-                    form.service_order_id(class="form-control") }}</div>
-                <div class="col-md-4">{{ form.service_order_item_id.label(class="form-label") }}{{
-                    form.service_order_item_id(class="form-control") }}</div>
-                <div class="col-md-4">{{ form.inventory_item_id.label(class="form-label") }}{{
-                    form.inventory_item_id(class="form-select") }}</div>
+                <div class="col-md-4">
+                    {{ form.service_order_id }}
+                    <label class="form-label" for="demand-order-search">Nr zlecenia</label>
+                    <div class="contextual-search-host">
+                        {{ form.service_order_query(class="form-control", id="demand-order-search", autocomplete="off",
+                        role="combobox", **{"aria-expanded": "false", "aria-controls": "demand-order-results",
+                        "data-keyboard-listbox-input": "", "data-live-search-url":
+                        url_for('part_demands.search_orders'),
+                        "data-result-limit": "15", "data-min-length": "2", "readonly": fixed_order|default(false)}) }}
+                        <div class="list-group contextual-search-list d-none" id="demand-order-results" role="listbox">
+                        </div>
+                    </div>
+                    {% if form.service_order_id.errors %}<div class="form-text text-danger">{{
+                        form.service_order_id.errors[0] }}</div>{% endif %}
+                </div>
+                <div class="col-md-4">
+                    {{ form.inventory_item_id }}
+                    <label class="form-label" for="demand-part-search">Część</label>
+                    <div class="contextual-search-host">
+                        {{ form.inventory_item_query(class="form-control", id="demand-part-search", autocomplete="off",
+                        role="combobox", **{"aria-expanded": "false", "aria-controls": "demand-part-results",
+                        "data-keyboard-listbox-input": "", "data-live-search-url": url_for('part_demands.search_parts'),
+                        "data-search-param-inputs":
+                        '{"order_id":"service_order_id","service_order_item_id":"service_order_item_id"}',
+                        "data-result-limit": "15", "data-min-length": "1", "readonly": locked|default(false)}) }}
+                        <div class="list-group contextual-search-list d-none" id="demand-part-results" role="listbox">
+                        </div>
+                    </div>
+                    {% if form.inventory_item_id.errors %}<div class="form-text text-danger">{{
+                        form.inventory_item_id.errors[0] }}</div>{% endif %}
+                </div>
+                <div class="col-md-4">
+                    {{ form.service_order_item_id }}
+                    {{ form.service_order_item_query(type="hidden") }}
+                    <label class="form-label" for="demand-item-select">Pozycja zlecenia (opcjonalna)</label>
+                    <select class="form-select" id="demand-item-select" aria-label="Pozycja zlecenia (opcjonalna)"
+                        data-options-url="{{ url_for('part_demands.search_order_items') }}"
+                        data-preserve-selection="{{ 'true' if preserve_item_selection|default(false) else 'false' }}" {%
+                        if locked|default(false) %}disabled{% endif %}>
+                        {% if position_options|length > 1 %}<option value="">Wszystkie</option>
+                        {% elif preserve_item_selection|default(false) %}<option value="">Bez przypisanej pozycji
+                        </option>
+                        {% elif not position_options %}<option value="">Wybierz zlecenie i część</option>{% endif %}
+                        {% for option in position_options %}
+                        <option value="{{ option.id }}" data-product-id="{{ option.product_id }}"
+                            data-code="{{ option.code }}" data-name="{{ option.name }}"
+                            data-barcode="{{ option.barcode or '' }}" data-stock="{{ option.stock }}"
+                            data-reserved="{{ option.reserved }}" data-used="{{ option.used }}"
+                            data-available="{{ option.available }}"
+                            data-allocation-ambiguous="{{ option.allocation_ambiguous|lower }}"
+                            data-availability-ambiguous="{{ option.availability_ambiguous|lower }}" {% if
+                            option.selected or (position_options|length==1 and not
+                            preserve_item_selection|default(false)) %}selected{% endif %}>{{ option.label }}</option>
+                        {% endfor %}
+                    </select>
+                    {% if form.service_order_item_id.errors %}<div class="form-text text-danger">{{
+                        form.service_order_item_id.errors[0] }}</div>{% endif %}
+                </div>
                 <div class="col-md-4">{{ form.requested_quantity.label(class="form-label") }}{{
-                    form.requested_quantity(class="form-control") }}</div>
-                <div class="col-md-4">{{ form.reserved_quantity.label(class="form-label") }}{{
-                    form.reserved_quantity(class="form-control") }}</div>
-                <div class="col-md-4">{{ form.missing_quantity.label(class="form-label") }}{{
-                    form.missing_quantity(class="form-control") }}</div>
+                    form.requested_quantity(class="form-control", **{"data-demand-requested": ""}) }}</div>
+                <div class="col-md-4"><span class="form-label d-block">Rzeczywista rezerwacja</span>
+                    <span class="d-block py-2" data-demand-reserved data-value="{{ reserved_value|default('0') }}"
+                        data-used="{{ used_value|default('0') }}"
+                        data-ambiguous="{{ allocation_ambiguous|default(false)|lower }}">{{
+                        reserved_display|default('0.000') }}</span>
+                </div>
+                <div class="col-md-4"><span class="form-label d-block">Ilość brakująca</span><span class="d-block py-2"
+                        data-demand-missing>{{ missing_display|default('0.000') }}</span></div>
+                <div class="col-md-4"><span class="form-label d-block">Stan fizyczny</span><span class="d-block py-2"
+                        data-demand-stock>{{ stock_display|default('—') }}</span></div>
+                <div class="col-md-4"><span class="form-label d-block">Dostępne do rezerwacji</span><span
+                        class="d-block py-2" data-demand-available>{{ available_display|default('—') }}</span></div>
                 <div class="col-md-4">{{ form.status.label(class="form-label") }}{{ form.status(class="form-select") }}
                 </div>
                 <div class="col-md-4">{{ form.priority.label(class="form-label") }}{{ form.priority(class="form-select")
@@ -34,11 +91,10 @@
                 <div class="col-12">{{ form.notes.label(class="form-label") }}{{ form.notes(class="form-control",
                     rows=4) }}</div>
             </div>
-            <div class="mt-3">
-                {{ form.submit(class="btn btn-primary", **{"data-shortcut-save-submit": "", "data-shortcut-hint":
-                "Zapisz zapotrzebowanie (Ctrl + Enter)"}) }}
-            </div>
+            <div class="mt-3">{{ form.submit(class="btn btn-primary", **{"data-shortcut-save-submit": "",
+                "data-shortcut-hint": "Zapisz zapotrzebowanie (Ctrl + S / Ctrl + Enter)"}) }}</div>
         </form>
     </div>
 </div>
+<script src="{{ url_for('static', filename='js/part-demand-form.js') }}" defer></script>
 {% endblock %}

@@ -48,8 +48,9 @@ class ServiceOrderRepository:
         normalized_query = (query or "").strip() or None
 
         filters: list[Any] = [ServiceOrder.is_active.is_(True)]
-        if company_id is not None:
-            filters.append(ServiceOrder.company_id == company_id)
+        if company_id is None:
+            return [*filters, ServiceOrder.id == -1]
+        filters.append(ServiceOrder.company_id == company_id)
         if normalized_status:
             filters.append(ServiceOrder.status == normalized_status)
         if customer_id is not None:
@@ -60,13 +61,22 @@ class ServiceOrderRepository:
             filters.append(Device.serial_number.ilike(f"%{normalized_device_serial_number}%"))
         if normalized_query:
             search_clause = contextual_search(
-                ServiceOrder.order_number, ServiceOrder.external_reference,
-                ServiceOrder.issue_description, ServiceOrder.diagnosis,
-                ServiceOrder.repair_description, ServiceOrder.technician_notes,
-                ServiceOrder.customer_notes, Customer.full_name,
-                Customer.short_name, Customer.first_name, Customer.last_name,
-                Device.manufacturer, Device.model, Device.serial_number,
-                Device.inventory_number, query=normalized_query,
+                ServiceOrder.order_number,
+                ServiceOrder.external_reference,
+                ServiceOrder.issue_description,
+                ServiceOrder.diagnosis,
+                ServiceOrder.repair_description,
+                ServiceOrder.technician_notes,
+                ServiceOrder.customer_notes,
+                Customer.full_name,
+                Customer.short_name,
+                Customer.first_name,
+                Customer.last_name,
+                Device.manufacturer,
+                Device.model,
+                Device.serial_number,
+                Device.inventory_number,
+                query=normalized_query,
             )
             if search_clause is not None:
                 filters.append(search_clause)
@@ -84,20 +94,31 @@ class ServiceOrderRepository:
 
         if normalized_sort_by == "number":
             column = ServiceOrder.order_number
-            return query.order_by(column.desc() if descending else column.asc(), ServiceOrder.id.desc() if descending else ServiceOrder.id.asc())
+            return query.order_by(
+                column.desc() if descending else column.asc(),
+                ServiceOrder.id.desc() if descending else ServiceOrder.id.asc(),
+            )
 
         if normalized_sort_by == "customer":
             customer_name = func.coalesce(Customer.full_name, "")
             if descending:
-                return query.order_by(customer_name.desc(), Customer.id.desc(), ServiceOrder.id.desc())
+                return query.order_by(
+                    customer_name.desc(), Customer.id.desc(), ServiceOrder.id.desc()
+                )
             return query.order_by(customer_name.asc(), Customer.id.asc(), ServiceOrder.id.asc())
 
         if normalized_sort_by == "status":
             column = ServiceOrder.status
-            return query.order_by(column.desc() if descending else column.asc(), ServiceOrder.id.desc() if descending else ServiceOrder.id.asc())
+            return query.order_by(
+                column.desc() if descending else column.asc(),
+                ServiceOrder.id.desc() if descending else ServiceOrder.id.asc(),
+            )
 
         date_column = ServiceOrder.intake_date
-        return query.order_by(date_column.desc() if descending else date_column.asc(), ServiceOrder.id.desc() if descending else ServiceOrder.id.asc())
+        return query.order_by(
+            date_column.desc() if descending else date_column.asc(),
+            ServiceOrder.id.desc() if descending else ServiceOrder.id.asc(),
+        )
 
     def get_by_id(self, order_id: int, company_id: int | None = None) -> ServiceOrder | None:
         """Return a single active service order by id."""
@@ -150,7 +171,10 @@ class ServiceOrderRepository:
             sort_dir,
         )
 
-        logger.debug("ServiceOrderRepository.paginate WHERE conditions: %s", [str(condition) for condition in filters])
+        logger.debug(
+            "ServiceOrderRepository.paginate WHERE conditions: %s",
+            [str(condition) for condition in filters],
+        )
 
         total = self.count(
             company_id=company_id,
@@ -163,10 +187,7 @@ class ServiceOrderRepository:
         offset = (page - 1) * per_page
 
         orders_query = (
-            self._base_query()
-            .join(ServiceOrder.customer)
-            .join(ServiceOrder.device)
-            .where(*filters)
+            self._base_query().join(ServiceOrder.customer).join(ServiceOrder.device).where(*filters)
         )
         orders_query = self._apply_sorting(orders_query, sort_by=sort_by, sort_dir=sort_dir)
 
@@ -177,13 +198,7 @@ class ServiceOrderRepository:
         logger.debug("ServiceOrderRepository.paginate SQL: %s", compiled_query)
         logger.debug("ServiceOrderRepository.paginate filtered_count=%s", total)
 
-        items = list(
-            db.session.scalars(
-                orders_query
-                .offset(offset)
-                .limit(per_page)
-            ).all()
-        )
+        items = list(db.session.scalars(orders_query.offset(offset).limit(per_page)).all())
 
         return {
             "items": items,
@@ -225,7 +240,9 @@ class ServiceOrderRepository:
         db.session.flush()
         return history
 
-    def get_status_history(self, order_id: int, company_id: int | None = None) -> list[ServiceOrderStatusHistory]:
+    def get_status_history(
+        self, order_id: int, company_id: int | None = None
+    ) -> list[ServiceOrderStatusHistory]:
         """Return status history records for one active service order."""
 
         return list(
@@ -234,11 +251,15 @@ class ServiceOrderRepository:
                 .join(ServiceOrderStatusHistory.service_order)
                 .where(ServiceOrderStatusHistory.service_order_id == order_id)
                 .where(*self._filters(company_id=company_id))
-                .order_by(ServiceOrderStatusHistory.changed_at.asc(), ServiceOrderStatusHistory.id.asc())
+                .order_by(
+                    ServiceOrderStatusHistory.changed_at.asc(), ServiceOrderStatusHistory.id.asc()
+                )
             ).all()
         )
 
-    def update(self, order_id: int, data: dict[str, Any], company_id: int | None = None) -> ServiceOrder | None:
+    def update(
+        self, order_id: int, data: dict[str, Any], company_id: int | None = None
+    ) -> ServiceOrder | None:
         """Update an existing active service order."""
 
         service_order = self.get_by_id(order_id, company_id=company_id)
@@ -283,16 +304,17 @@ class ServiceOrderRepository:
             device_serial_number=device_serial_number,
             query=query,
         )
-        count_query = select(func.count()).select_from(ServiceOrder).join(ServiceOrder.customer).join(ServiceOrder.device)
-        total = int(
-            db.session.scalar(
-                count_query.where(
-                    *filters
-                )
-            )
-            or 0
+        count_query = (
+            select(func.count())
+            .select_from(ServiceOrder)
+            .join(ServiceOrder.customer)
+            .join(ServiceOrder.device)
         )
+        total = int(db.session.scalar(count_query.where(*filters)) or 0)
 
-        logger.debug("ServiceOrderRepository.count WHERE conditions: %s", [str(condition) for condition in filters])
+        logger.debug(
+            "ServiceOrderRepository.count WHERE conditions: %s",
+            [str(condition) for condition in filters],
+        )
         logger.debug("ServiceOrderRepository.count filtered_count=%s", total)
         return total

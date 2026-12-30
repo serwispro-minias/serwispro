@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }}{% endblock %}
+
+{% block content %}
+<div class="container py-5">
+    <div class="alert alert-danger" role="alert">
+        <h1 class="h4">{{ title }}</h1>
+        <p class="mb-0">{{ message }}</p>
+    </div>
+</div>
+{% endblock %}

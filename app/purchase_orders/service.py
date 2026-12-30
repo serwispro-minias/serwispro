@@ -259,6 +259,220 @@ class PurchaseOrderService:
             .order_by(CatalogSupplier.name.asc(), CatalogSupplier.id.asc())
         ).all())
 
+    def get_catalog_suggestion(self, *, part_id: int, company_id: int,
+                               branch_id: int | None, actor) -> dict[str, object]:
+        """Return a fail-closed, read-only replenishment estimate for a part.
+
+        Validated active reservations plus validated unreserved demand are the
+        service-order requirement. Non-cancelled PO line balances are counted
+        once per line, not again through demand links or receipt summaries.
+        """
+        self._assert_manage(actor)
+        from app.models.catalog_stock_movement import CatalogStockMovement
+        from app.models.goods_receipt import GoodsReceipt, GoodsReceiptStatusEnum
+        from app.models.goods_receipt_item import GoodsReceiptItem
+        from app.models.inventory_reservation import InventoryReservation
+        from app.models.service_order import ServiceOrder
+        from app.models.service_order_part_reservation import ServiceOrderPartReservation
+        from app.part_demands import consistency
+        from app.part_demands.exceptions import PartDemandValidationError
+
+        part_query = select(CatalogPart).where(
+            CatalogPart.id == part_id, CatalogPart.company_id == company_id,
+            CatalogPart.is_active.is_(True))
+        if branch_id is not None and not self._is_admin(actor):
+            part_query = part_query.where(or_(CatalogPart.branch_id == branch_id,
+                CatalogPart.branch_id.is_(None)))
+        part = db.session.scalar(part_query)
+        if part is None:
+            raise PurchaseOrderNotFoundError("Nie znaleziono produktu w bieżącym zakresie.")
+
+        reasons: list[str] = []
+        coverage = consistency.stock_coverage(part, company_id=company_id)
+        reservation_ambiguous = bool(coverage["ambiguous"])
+        demand_ambiguous = False
+        purchase_ambiguous = False
+        stock_ambiguous = False
+        reservations = list(db.session.scalars(select(ServiceOrderPartReservation).where(
+            ServiceOrderPartReservation.part_id == part.id,
+            ServiceOrderPartReservation.company_id == company_id,
+            ServiceOrderPartReservation.is_active.is_(True),
+            ServiceOrderPartReservation.status == "RESERVED")).all())
+        legacy_reservations = list(db.session.scalars(select(InventoryReservation).where(
+            InventoryReservation.inventory_item_id == part.id,
+            InventoryReservation.company_id == company_id,
+            InventoryReservation.is_active.is_(True),
+            InventoryReservation.status == "RESERVED")).all())
+        if coverage["ambiguous"]:
+            reasons.append("Rezerwacje historyczne lub ich kopie wymagają uzgodnienia.")
+        for hold in reservations:
+            hold_quantity = Decimal(hold.quantity)
+            if not hold_quantity.is_finite() or hold_quantity < 0:
+                reservation_ambiguous = True
+                reasons.append("Ilość aktywnej rezerwacji jest nieprawidłowa.")
+                break
+        active_reservations = [*reservations, *legacy_reservations]
+        if active_reservations:
+            orders = {row.id: row for row in db.session.scalars(select(ServiceOrder).where(
+                ServiceOrder.id.in_({row.service_order_id for row in active_reservations}),
+                ServiceOrder.company_id == company_id,
+                ServiceOrder.is_active.is_(True))).all()}
+            for hold in active_reservations:
+                order = orders.get(hold.service_order_id)
+                if (order is None or order.branch_id != hold.branch_id
+                        or (part.branch_id is not None and order.branch_id not in {None, part.branch_id})):
+                    reservation_ambiguous = True
+                    reasons.append("Rezerwacja wskazuje niezgodne lub nieaktywne zlecenie.")
+                    break
+            hold_order_references = list({str(row.service_order_id) for row in active_reservations})
+            if hold_order_references:
+                old_reservation_movements = db.session.scalar(select(CatalogStockMovement.id).where(
+                    CatalogStockMovement.company_id == company_id,
+                    CatalogStockMovement.part_id == part.id,
+                    CatalogStockMovement.reference_type == "SERVICE_ORDER",
+                    CatalogStockMovement.reference_id.in_(hold_order_references),
+                    CatalogStockMovement.movement_type == "RESERVATION",
+                    CatalogStockMovement.stock_before != CatalogStockMovement.stock_after).limit(1))
+                if old_reservation_movements is not None:
+                    reservation_ambiguous = True
+                    reasons.append("Historyczne ruchy rezerwacji wymagają uzgodnienia.")
+
+        active_demands = list(db.session.scalars(select(PartDemand).where(
+            PartDemand.inventory_item_id == part.id, PartDemand.company_id == company_id,
+            PartDemand.is_active.is_(True),
+            PartDemand.status != PartDemandStatusEnum.CANCELLED.value)).all())
+        demand_unreserved = Decimal("0")
+        for demand in active_demands:
+            try:
+                _item, actual_reserved, used = consistency.allocation(demand)
+            except PartDemandValidationError as exc:
+                demand_ambiguous = True
+                reasons.append(str(exc))
+                continue
+            remaining = consistency.missing(demand.requested_quantity, actual_reserved, used)
+            if (Decimal(demand.reserved_quantity) != actual_reserved
+                    or Decimal(demand.missing_quantity) != remaining):
+                demand_ambiguous = True
+                reasons.append("Zapisane ilości zapotrzebowania nie zgadzają się z rezerwacją lub zaksięgowanym RW.")
+                continue
+            if demand.status == PartDemandStatusEnum.DELIVERED.value and remaining > 0:
+                demand_ambiguous = True
+                reasons.append("Zaspokojone zapotrzebowanie ma nadal niepokrytą ilość.")
+                continue
+            demand_unreserved += remaining
+
+        po_rows = db.session.execute(
+            select(PurchaseOrder, PurchaseOrderItem).join(
+                PurchaseOrderItem, PurchaseOrderItem.purchase_order_id == PurchaseOrder.id
+            ).where(
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.is_active.is_(True),
+                PurchaseOrderItem.part_id == part.id,
+                PurchaseOrderItem.is_active.is_(True),
+            )
+        ).all()
+        po_item_ids = [item.id for _po, item in po_rows]
+        posted_receipts: dict[int, Decimal] = {}
+        link_rows: dict[int, list[PurchaseOrderDemandLink]] = {}
+        if po_item_ids:
+            receipt_sums = db.session.execute(
+                select(GoodsReceiptItem.purchase_order_item_id,
+                    func.sum(GoodsReceiptItem.quantity_received))
+                .join(GoodsReceipt, GoodsReceipt.id == GoodsReceiptItem.goods_receipt_id)
+                .where(GoodsReceiptItem.purchase_order_item_id.in_(po_item_ids),
+                    GoodsReceiptItem.is_active.is_(True),
+                    GoodsReceipt.company_id == company_id,
+                    GoodsReceipt.is_active.is_(True),
+                    GoodsReceipt.status == GoodsReceiptStatusEnum.POSTED.value)
+                .group_by(GoodsReceiptItem.purchase_order_item_id)
+            ).all()
+            posted_receipts = {item_id: Decimal(quantity or 0)
+                for item_id, quantity in receipt_sums}
+            linked_rows = db.session.execute(
+                select(PurchaseOrderDemandLink, PartDemand).join(
+                    PartDemand, PartDemand.id == PurchaseOrderDemandLink.part_demand_id
+                ).where(PurchaseOrderDemandLink.purchase_order_item_id.in_(po_item_ids),
+                    PurchaseOrderDemandLink.is_active.is_(True))
+            ).all()
+            for link, linked_demand in linked_rows:
+                link_rows.setdefault(link.purchase_order_item_id, []).append(link)
+                if (linked_demand.company_id != company_id
+                        or linked_demand.inventory_item_id != part.id):
+                    purchase_ambiguous = True
+                    reasons.append("Powiązanie pozycji zamówienia z zapotrzebowaniem jest niespójne.")
+
+        pending_purchase = Decimal("0")
+        for po, item in po_rows:
+            ordered = Decimal(item.quantity_ordered)
+            received = Decimal(item.quantity_received)
+            posted_received = posted_receipts.get(item.id, Decimal("0"))
+            if (not ordered.is_finite() or not received.is_finite()
+                    or ordered < 0 or received < 0 or received > ordered
+                    or received != posted_received):
+                purchase_ambiguous = True
+                reasons.append("Ilość przyjęta w zamówieniu nie zgadza się z zaksięgowanymi dokumentami PZ.")
+                continue
+            links = link_rows.get(item.id, [])
+            allocated = Decimal("0")
+            linked_received = Decimal("0")
+            links_valid = True
+            for link in links:
+                link_allocated = Decimal(link.allocated_quantity)
+                link_received = Decimal(link.received_quantity)
+                if (not link_allocated.is_finite() or not link_received.is_finite()
+                        or link_allocated < 0 or link_received < 0
+                        or link_received > link_allocated):
+                    links_valid = False
+                    break
+                allocated += link_allocated
+                linked_received += link_received
+            expected_link_received = min(received, allocated)
+            if (not links_valid or allocated > ordered or linked_received != expected_link_received):
+                purchase_ambiguous = True
+                reasons.append("Alokacje zapotrzebowań do zamówienia wymagają uzgodnienia.")
+                continue
+            if po.status == PurchaseOrderStatusEnum.CANCELLED.value:
+                continue
+            if po.status not in {status.value for status in PurchaseOrderStatusEnum}:
+                purchase_ambiguous = True
+                reasons.append("Zamówienie ma nieznany status.")
+                continue
+            if po.status == PurchaseOrderStatusEnum.COMPLETED.value and received < ordered:
+                purchase_ambiguous = True
+                reasons.append("Zamówienie oznaczone jako zrealizowane ma nieprzyjętą ilość.")
+                continue
+            if (part.branch_id is not None and po.branch_id not in {None, part.branch_id}):
+                purchase_ambiguous = True
+                reasons.append("Zamówienie dostawcy dotyczy niezgodnego oddziału.")
+                continue
+            pending_purchase += ordered - received
+
+        physical_stock = Decimal(part.current_stock)
+        if not physical_stock.is_finite() or physical_stock < 0:
+            stock_ambiguous = True
+            reasons.append("Fizyczny stan produktu jest nieprawidłowy.")
+        reserved_quantity = coverage["total_reserved"]
+        reservation_ambiguous = reservation_ambiguous or reserved_quantity is None
+        ambiguous = (bool(reasons) or reservation_ambiguous or demand_ambiguous
+            or purchase_ambiguous or stock_ambiguous)
+        suggested = None if ambiguous else max(
+            Decimal("0"), reserved_quantity + demand_unreserved
+            - physical_stock - pending_purchase)
+        return {
+            "part_id": part.id,
+            "current_stock": str(physical_stock),
+            "reserved_quantity": None if reserved_quantity is None else str(reserved_quantity),
+            "unreserved_demand_quantity": str(demand_unreserved),
+            "pending_purchase_quantity": str(pending_purchase),
+            "suggested_quantity": None if suggested is None else str(suggested),
+            "ambiguous": ambiguous,
+            "reservation_ambiguous": reservation_ambiguous,
+            "demand_ambiguous": demand_ambiguous,
+            "purchase_ambiguous": purchase_ambiguous,
+            "stock_ambiguous": stock_ambiguous,
+            "message": " ".join(dict.fromkeys(reasons)) or None,
+        }
+
     def _next_number(self, company_id: int) -> str:
         year = date.today().year
         prefix = f"PO/{year}/"

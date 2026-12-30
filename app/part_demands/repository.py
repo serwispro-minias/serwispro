@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.extensions import db
 from app.models.branch import Branch
 from app.models.catalog_part import CatalogPart
+from app.models.customer import Customer
 from app.models.part_demand import PartDemand, PartDemandStatusEnum
 from app.models.service_order import ServiceOrder
 from app.utils.contextual_search import contextual_search
@@ -190,6 +191,63 @@ class PartDemandRepository:
         if branch_id is not None:
             query = query.where(or_(CatalogPart.branch_id == branch_id, CatalogPart.branch_id.is_(None)))
         return db.session.scalars(query).one_or_none()
+
+    def search_orders(self, *, query_text: str, company_id: int, branch_id: int | None, limit: int = 20) -> list[ServiceOrder]:
+        text = (query_text or "").strip()
+        if len(text) < 2:
+            return []
+        from app.models.device import Device
+        statement = (select(ServiceOrder)
+            .join(ServiceOrder.customer)
+            .join(ServiceOrder.device)
+            .where(ServiceOrder.company_id == company_id, ServiceOrder.is_active.is_(True),
+                Customer.company_id == company_id, Customer.is_active.is_(True),
+                Device.company_id == company_id, Device.is_active.is_(True))
+            .where(contextual_search(ServiceOrder.order_number, ServiceOrder.intake_serial_number,
+                ServiceOrder.external_reference, Device.serial_number, Device.manufacturer,
+                Device.model, Customer.full_name, Customer.short_name, query=text))
+            .order_by(ServiceOrder.created_at.desc(), ServiceOrder.id.desc())
+            .limit(max(1, min(limit, 30))))
+        if branch_id is not None:
+            statement = statement.where(ServiceOrder.branch_id == branch_id)
+        return list(db.session.scalars(statement).all())
+
+    def search_parts(self, *, query_text: str, company_id: int, branch_id: int | None, limit: int = 20) -> list[CatalogPart]:
+        text = (query_text or "").strip()
+        if len(text) < 1:
+            return []
+        statement = (select(CatalogPart)
+            .where(CatalogPart.company_id == company_id, CatalogPart.is_active.is_(True))
+            .where(contextual_search(CatalogPart.code, CatalogPart.name, CatalogPart.barcode, query=text))
+            .order_by(CatalogPart.name.asc(), CatalogPart.id.asc())
+            .limit(max(1, min(limit, 30))))
+        if branch_id is not None:
+            statement = statement.where(or_(CatalogPart.branch_id == branch_id, CatalogPart.branch_id.is_(None)))
+        return list(db.session.scalars(statement).all())
+
+    def search_order_items(self, *, order_id: int, product_id: int, company_id: int,
+                           branch_id: int | None, query_text: str, limit: int = 20):
+        text = (query_text or "").strip()
+        if not text:
+            return []
+        from app.models.service_order_item import ServiceOrderItem
+        statement = (select(ServiceOrderItem, CatalogPart)
+            .join(CatalogPart, CatalogPart.id == ServiceOrderItem.item_id)
+            .join(ServiceOrder, ServiceOrder.id == ServiceOrderItem.service_order_id)
+            .where(ServiceOrderItem.service_order_id == order_id,
+                ServiceOrderItem.company_id == company_id,
+                ServiceOrderItem.item_type == "PART", ServiceOrderItem.is_active.is_(True),
+                CatalogPart.id == product_id, CatalogPart.company_id == company_id,
+                CatalogPart.is_active.is_(True), ServiceOrder.company_id == company_id,
+                ServiceOrder.is_active.is_(True))
+            .where(contextual_search(CatalogPart.code, CatalogPart.name, CatalogPart.barcode, query=text))
+            .order_by(ServiceOrderItem.created_at.asc(), ServiceOrderItem.id.asc())
+            .limit(max(1, min(limit, 30))))
+        if branch_id is not None:
+            statement = statement.where(ServiceOrder.branch_id == branch_id,
+                ServiceOrderItem.branch_id == branch_id,
+                or_(CatalogPart.branch_id == branch_id, CatalogPart.branch_id.is_(None)))
+        return list(db.session.execute(statement).all())
 
     def list_part_choices(self, *, company_id: int) -> list[tuple[int, str]]:
         query = (

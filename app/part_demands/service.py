@@ -5,9 +5,10 @@ from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from app.extensions import db
+from app.models.catalog_part import CatalogPart
 from app.models.part_demand import (
     PART_DEMAND_PRIORITY_CHOICES,
     PART_DEMAND_PRIORITY_LABELS,
@@ -52,6 +53,121 @@ class PartDemandService:
 
     def list_part_choices(self, *, company_id: int) -> list[tuple[int, str]]:
         return [(0, "Wszystkie")] + self.repository.list_part_choices(company_id=company_id)
+
+    def search_orders(self, *, query_text: str, company_id: int, branch_scope_id: int | None, actor):
+        self._assert_can_manage(actor)
+        return self.repository.search_orders(query_text=query_text, company_id=company_id,
+            branch_id=None if self._is_admin(actor) else branch_scope_id)
+
+    def get_order_selection(self, *, order_id: int, company_id: int, branch_scope_id: int | None, actor):
+        self._assert_can_manage(actor)
+        order = self.repository.get_order(order_id=order_id, company_id=company_id,
+            branch_id=None if self._is_admin(actor) else branch_scope_id)
+        if order is None:
+            raise PartDemandNotFoundError("Nie znaleziono zlecenia w bieżącym zakresie.")
+        return order
+
+    def search_parts(self, *, query_text: str, company_id: int, branch_scope_id: int | None, actor):
+        self._assert_can_manage(actor)
+        return self.repository.search_parts(query_text=query_text, company_id=company_id,
+            branch_id=None if self._is_admin(actor) else branch_scope_id)
+
+    def list_order_item_options(self, *, order_id: int, product_id: int | None = None,
+                                company_id: int, branch_scope_id: int | None, actor):
+        order = self.get_order_selection(order_id=order_id, company_id=company_id,
+            branch_scope_id=branch_scope_id, actor=actor)
+        from app.models.service_order_item import ServiceOrderItem
+        query = (select(ServiceOrderItem, CatalogPart)
+            .join(CatalogPart, CatalogPart.id == ServiceOrderItem.item_id)
+            .where(ServiceOrderItem.service_order_id == order.id,
+                ServiceOrderItem.company_id == company_id,
+                ServiceOrderItem.branch_id == order.branch_id,
+                ServiceOrderItem.item_type == "PART",
+                ServiceOrderItem.is_active.is_(True),
+                CatalogPart.company_id == company_id, CatalogPart.is_active.is_(True)))
+        if product_id is not None:
+            part = self.repository.get_part(part_id=product_id, company_id=company_id, branch_id=order.branch_id)
+            if part is None:
+                return []
+            query = query.where(ServiceOrderItem.item_id == part.id)
+        if order.branch_id is not None:
+            query = query.where(or_(CatalogPart.branch_id == order.branch_id, CatalogPart.branch_id.is_(None)))
+        return list(db.session.execute(query.order_by(ServiceOrderItem.created_at, ServiceOrderItem.id)).all())
+
+    def selection_metrics(self, *, order_id: int | None, product_id: int | None,
+                          item_id: int | None, demand=None, requested=Decimal("0"),
+                          company_id: int, branch_scope_id: int | None, actor):
+        from . import consistency
+        if not product_id:
+            return {"reserved": Decimal("0"), "used": Decimal("0"),
+                "missing": Decimal(requested), "stock": None, "total_reserved": None, "available": None,
+                "coverage_ambiguous": False, "allocation_ambiguous": False,
+                "stock_ambiguous": False}
+        order = self.get_order_selection(order_id=order_id, company_id=company_id,
+            branch_scope_id=branch_scope_id, actor=actor) if order_id is not None else None
+        part = self.repository.get_part(part_id=product_id, company_id=company_id,
+            branch_id=order.branch_id if order is not None else (None if self._is_admin(actor) else branch_scope_id))
+        if part is None:
+            raise PartDemandNotFoundError("Nie znaleziono części w bieżącym zakresie.")
+        coverage = consistency.stock_coverage(part, company_id=company_id, demand=demand)
+        try:
+            if demand is not None:
+                _, reserved, used = consistency.allocation(demand)
+            elif order is None:
+                reserved, used = Decimal("0"), Decimal("0")
+            else:
+                position = None
+                if item_id:
+                    position, selected_part = self.get_item_selection(item_id=item_id, order_id=order.id,
+                        company_id=company_id, branch_scope_id=branch_scope_id, actor=actor)
+                    if selected_part.id != part.id:
+                        raise PartDemandValidationError("Wybrana pozycja nie dotyczy wskazanej części.")
+                candidate = SimpleNamespace(id=None, service_order_id=order.id,
+                    inventory_item_id=part.id, service_order_item_id=position.id if position else None,
+                    company_id=company_id, branch_id=order.branch_id)
+                _, reserved, used = consistency.allocation(candidate)
+            ambiguous = False
+        except PartDemandValidationError:
+            reserved, used, ambiguous = Decimal("0"), Decimal("0"), True
+        return {"reserved": reserved, "used": used,
+            "missing": consistency.missing(Decimal(requested), reserved, used),
+            "stock": Decimal(part.current_stock), "total_reserved": coverage["total_reserved"],
+            "available": coverage["available"],
+            "coverage_ambiguous": coverage["ambiguous"] or ambiguous,
+            "allocation_ambiguous": ambiguous,
+            "stock_ambiguous": coverage["ambiguous"]}
+
+    def get_item_selection(self, *, item_id: int, order_id: int, company_id: int,
+                           branch_scope_id: int | None, actor):
+        order = self.get_order_selection(order_id=order_id, company_id=company_id,
+            branch_scope_id=branch_scope_id, actor=actor)
+        from app.models.service_order_item import ServiceOrderItem
+        item = db.session.scalar(
+            select(ServiceOrderItem).where(
+                ServiceOrderItem.id == item_id,
+                ServiceOrderItem.service_order_id == order.id,
+                ServiceOrderItem.company_id == company_id,
+                ServiceOrderItem.branch_id == order.branch_id,
+                ServiceOrderItem.item_type == "PART",
+                ServiceOrderItem.is_active.is_(True),
+            )
+        )
+        if item is None:
+            raise PartDemandNotFoundError("Nie znaleziono pozycji części w tym zleceniu.")
+        part = self.repository.get_part(part_id=item.item_id, company_id=company_id, branch_id=order.branch_id)
+        if part is None:
+            raise PartDemandNotFoundError("Nie znaleziono części w tym zakresie.")
+        return item, part
+
+    def search_order_items(self, *, order_id: int, product_id: int, query_text: str,
+                           company_id: int, branch_scope_id: int | None, actor):
+        order = self.get_order_selection(order_id=order_id, company_id=company_id,
+            branch_scope_id=branch_scope_id, actor=actor)
+        part = self.repository.get_part(part_id=product_id, company_id=company_id, branch_id=order.branch_id)
+        if part is None:
+            return []
+        return self.repository.search_order_items(order_id=order.id, product_id=part.id,
+            company_id=company_id, branch_id=order.branch_id, query_text=query_text)
 
     def list_branch_choices(self, *, company_id: int) -> list[tuple[int, str]]:
         return [(0, "Wszystkie") ] + self.repository.list_branch_choices(company_id=company_id)
@@ -202,26 +318,33 @@ class PartDemandService:
         if part is None:
             raise PartDemandValidationError("Nie znaleziono części.")
 
-        existing = self.repository.find_open_for_order_part(order_id=order_id, part_id=part_id, company_id=company_id, branch_id=branch_id)
+        active_demands = consistency.demands_for(order_id, part_id, company_id,
+            service_order_item_id=service_order_item_id, allow_existing=True)
+        existing = active_demands[0] if active_demands else None
         candidate = SimpleNamespace(id=existing.id if existing else None, service_order_id=order_id,
             inventory_item_id=part_id, service_order_item_id=service_order_item_id,
             company_id=company_id, branch_id=order.branch_id)
-        _, actual_reserved, used = consistency.allocation(candidate)
+        _, actual_reserved, used = consistency.allocation(existing or candidate)
         if existing is not None:
-            consistency.allocation(existing)
             if existing.service_order_item_id != service_order_item_id:
                 raise PartDemandValidationError("Konflikt powiązania istniejącego zapotrzebowania. Wymagane uzgodnienie.")
-            payload = {
-                "requested_quantity": Decimal(existing.requested_quantity) + requested_quantity,
-                "reserved_quantity": actual_reserved,
-                "missing_quantity": consistency.missing(Decimal(existing.requested_quantity) + requested_quantity, actual_reserved, used),
-                "status": PartDemandStatusEnum.TO_ORDER.value,
-                "updated_by": actor_id,
-            }
+            requested_total = Decimal(existing.requested_quantity) + requested_quantity
+            missing_total = consistency.missing(requested_total, actual_reserved, used)
+            if missing_total <= 0:
+                raise PartDemandValidationError("Brakująca ilość została już pokryta; nowe zapotrzebowanie nie jest potrzebne.")
+            payload = {"requested_quantity": requested_total, "reserved_quantity": actual_reserved,
+                "missing_quantity": missing_total, "status": PartDemandStatusEnum.TO_ORDER.value,
+                "updated_by": actor_id}
             updated = self.repository.update(existing, payload)
             if commit:
                 db.session.commit()
             return ReserveShortageResult(demand=updated, missing_quantity=missing)
+
+        if used > 0:
+            raise PartDemandValidationError("Istnieje zużycie RW bez jednoznacznego zapotrzebowania. Wymagane ręczne uzgodnienie.")
+        missing_total = consistency.missing(requested_quantity, actual_reserved, used)
+        if missing_total <= 0:
+            raise PartDemandValidationError("Brakująca ilość została pokryta; zapotrzebowanie nie jest wymagane.")
 
         priority = self._map_order_priority(order.priority)
         row = self.repository.create(
@@ -231,7 +354,7 @@ class PartDemandService:
                 "inventory_item_id": part.id,
                 "requested_quantity": requested_quantity,
                 "reserved_quantity": actual_reserved,
-                "missing_quantity": consistency.missing(requested_quantity, actual_reserved, used),
+                "missing_quantity": missing_total,
                 "status": PartDemandStatusEnum.TO_ORDER.value,
                 "priority": priority,
                 "expected_date": None,
@@ -339,8 +462,6 @@ class PartDemandService:
         service_order_item_id = self._normalize_optional_int(data.get("service_order_item_id"))
 
         requested_quantity = self._required_decimal(data.get("requested_quantity"), field_name="ilość wymagana")
-        reserved_quantity = self._optional_decimal(data.get("reserved_quantity"), default=Decimal("0"))
-        missing_quantity = max(Decimal("0"), requested_quantity - reserved_quantity)
 
         status = self._normalize_status(data.get("status"))
         priority = self._normalize_priority(data.get("priority"))
@@ -355,15 +476,14 @@ class PartDemandService:
         if part is None:
             raise PartDemandValidationError("Nie znaleziono części w bieżącym zakresie.")
 
-        if requested_quantity < Decimal("0") or reserved_quantity < Decimal("0") or missing_quantity < Decimal("0"):
+        if requested_quantity < Decimal("0"):
             raise PartDemandValidationError("Ilości nie mogą być ujemne.")
 
         candidate = SimpleNamespace(id=demand_id, service_order_id=order.id,
             inventory_item_id=part.id, service_order_item_id=service_order_item_id,
             company_id=company_id, branch_id=order.branch_id)
         _, actual_reserved, used = consistency.allocation(candidate)
-        if reserved_quantity != actual_reserved:
-            raise PartDemandValidationError("Ilość zarezerwowana jest wyliczana z rzeczywistej rezerwacji. Nie można zmieniać jej ręcznie.")
+        reserved_quantity = actual_reserved
         missing_quantity = consistency.missing(requested_quantity, actual_reserved, used)
         consistency.validate_status(status, missing_quantity)
         return {

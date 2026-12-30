@@ -212,8 +212,7 @@ class StockIssueService:
                     if not material:
                         db.session.flush()
                         try:
-                            for demand in consistency.for_item(order_item):
-                                consistency.synchronize(demand, getattr(actor, "id", None))
+                            consistency.synchronize_item_demands(order_item, getattr(actor, "id", None))
                         except PartDemandValidationError as exc:
                             raise StockIssueValidationError(str(exc)) from exc
                 else:
@@ -329,20 +328,42 @@ class StockIssueService:
                     mirror.is_active = False
                 if left <= 0:
                     break
+        order_item = None
         if inspect(db.session.connection()).has_table(ServiceOrderItem.__tablename__):
-            order_item = db.session.scalar(select(ServiceOrderItem).where(
+            item_query = select(ServiceOrderItem).where(
                 ServiceOrderItem.service_order_id == service_order_id,
                 ServiceOrderItem.company_id == company_id, ServiceOrderItem.item_type == "PART",
                 ServiceOrderItem.item_id == item.inventory_item_id,
-                ServiceOrderItem.is_active.is_(True)).with_for_update())
+                ServiceOrderItem.is_active.is_(True)).with_for_update()
+            if item.service_order_item_id is not None:
+                item_query = item_query.where(ServiceOrderItem.id == item.service_order_item_id)
+            matching_items = list(db.session.scalars(item_query).all())
+            if len(matching_items) > 1:
+                raise StockIssueValidationError("Niejednoznaczna alokacja RW do pozycji zlecenia.")
+            order_item = matching_items[0] if matching_items else None
+            if item.service_order_item_id is not None and order_item is None:
+                raise StockIssueValidationError("Powiązana pozycja RW nie istnieje w bieżącym zleceniu.")
             if order_item is not None:
                 order_item.reserved_quantity = max(Decimal("0"), Decimal(order_item.reserved_quantity) - Decimal(item.quantity_issued))
                 order_item.used_quantity += Decimal(item.quantity_issued)
                 order_item.version += 1
                 item.service_order_item_id = order_item.id
-        demand = db.session.scalar(select(PartDemand).where(PartDemand.service_order_id == service_order_id, PartDemand.inventory_item_id == item.inventory_item_id, PartDemand.company_id == company_id, PartDemand.is_active.is_(True), PartDemand.status != PartDemandStatusEnum.CANCELLED.value).order_by(PartDemand.created_at.asc(), PartDemand.id.asc())) if service_order_id is not None else None
+        from app.part_demands import consistency
+        if item.part_demand_id is not None:
+            demand = db.session.get(PartDemand, item.part_demand_id)
+            if (demand is None or demand.company_id != company_id
+                    or demand.service_order_id != service_order_id
+                    or demand.inventory_item_id != item.inventory_item_id
+                    or demand.service_order_item_id != (order_item.id if order_item else None)):
+                raise StockIssueValidationError("Powiązane zapotrzebowanie RW nie pasuje do zlecenia lub pozycji.")
+            consistency.demands_for(service_order_id, item.inventory_item_id, company_id,
+                service_order_item_id=demand.service_order_item_id, exclude_id=demand.id)
+        else:
+            matching_demands = consistency.demands_for(service_order_id, item.inventory_item_id,
+                company_id, service_order_item_id=order_item.id if order_item else None,
+                allow_existing=True)
+            demand = matching_demands[0] if matching_demands else None
         if demand is not None:
-            from app.part_demands import consistency
             from app.part_demands.exceptions import PartDemandValidationError
             item.part_demand_id = demand.id
             db.session.flush()

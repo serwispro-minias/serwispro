@@ -24,6 +24,8 @@ class InventoryRepository:
         )
         if company_id is not None:
             query = query.where(InventoryItem.company_id == company_id)
+        else:
+            query = query.where(InventoryItem.id == -1)
         return db.session.scalars(query).one_or_none()
 
     def list_parts(
@@ -37,11 +39,15 @@ class InventoryRepository:
         filters: list[Any] = [InventoryItem.is_active.is_(True)]
         if company_id is not None:
             filters.append(InventoryItem.company_id == company_id)
-        search_clause = contextual_search(InventoryItem.code, InventoryItem.name, InventoryItem.barcode, query=query_text)
+        search_clause = contextual_search(
+            InventoryItem.code, InventoryItem.name, InventoryItem.barcode, query=query_text
+        )
         if search_clause is not None:
             filters.append(search_clause)
 
-        total = int(db.session.scalar(select(func.count()).select_from(InventoryItem).where(*filters)) or 0)
+        total = int(
+            db.session.scalar(select(func.count()).select_from(InventoryItem).where(*filters)) or 0
+        )
         items = list(
             db.session.scalars(
                 select(InventoryItem)
@@ -82,6 +88,8 @@ class InventoryRepository:
         )
         if company_id is not None:
             query = query.where(InventoryItem.company_id == company_id)
+        else:
+            query = query.where(InventoryItem.id == -1)
         return db.session.scalars(query).one_or_none()
 
     def create_stock_operation(self, payload: dict[str, Any]) -> InventoryStockOperation:
@@ -96,19 +104,25 @@ class InventoryRepository:
         db.session.flush()
         return usage
 
-    def list_part_operations(self, part_id: int, *, company_id: int | None) -> list[InventoryStockOperation]:
+    def list_part_operations(
+        self, part_id: int, *, company_id: int | None
+    ) -> list[InventoryStockOperation]:
         query = (
             select(InventoryStockOperation)
             .where(InventoryStockOperation.part_id == part_id)
             .where(InventoryStockOperation.is_active.is_(True))
-            .order_by(InventoryStockOperation.operation_at.desc(), InventoryStockOperation.id.desc())
+            .order_by(
+                InventoryStockOperation.operation_at.desc(), InventoryStockOperation.id.desc()
+            )
             .options(selectinload(InventoryStockOperation.user))
         )
         if company_id is not None:
             query = query.where(InventoryStockOperation.company_id == company_id)
         return list(db.session.scalars(query).all())
 
-    def list_order_usages(self, order_id: int, *, company_id: int | None, branch_id: int | None) -> list[ServiceOrderPartUsage]:
+    def list_order_usages(
+        self, order_id: int, *, company_id: int | None, branch_id: int | None
+    ) -> list[ServiceOrderPartUsage]:
         query = (
             select(ServiceOrderPartUsage)
             .where(ServiceOrderPartUsage.service_order_id == order_id)
@@ -134,7 +148,9 @@ class InventoryRepository:
         parts = db.session.scalars(query).all()
         return [(part.id, f"{part.code} | {part.name}") for part in parts]
 
-    def get_service_order(self, order_id: int, *, company_id: int | None, branch_id: int | None) -> ServiceOrder | None:
+    def get_service_order(
+        self, order_id: int, *, company_id: int | None, branch_id: int | None
+    ) -> ServiceOrder | None:
         query = (
             select(ServiceOrder)
             .where(ServiceOrder.id == order_id)
@@ -147,7 +163,9 @@ class InventoryRepository:
         return db.session.scalars(query).one_or_none()
 
     def low_stock_count(self, *, company_id: int | None) -> int:
-        query = select(func.count()).select_from(InventoryItem).where(InventoryItem.is_active.is_(True))
+        query = (
+            select(func.count()).select_from(InventoryItem).where(InventoryItem.is_active.is_(True))
+        )
         query = query.where(InventoryItem.current_stock == 0)
         if company_id is not None:
             query = query.where(InventoryItem.company_id == company_id)
@@ -168,7 +186,9 @@ class InventoryRepository:
         filters: list[Any] = [InventoryItem.is_active.is_(True)]
         if company_id is not None:
             filters.append(InventoryItem.company_id == company_id)
-        total_count = int(db.session.scalar(select(func.count()).select_from(InventoryItem).where(*filters)) or 0)
+        total_count = int(
+            db.session.scalar(select(func.count()).select_from(InventoryItem).where(*filters)) or 0
+        )
         low_count = int(
             db.session.scalar(
                 select(func.count())
@@ -179,7 +199,11 @@ class InventoryRepository:
             or 0
         )
         total_net_value = db.session.scalar(
-            select(func.coalesce(func.sum(InventoryItem.current_stock * InventoryItem.purchase_price_net), 0)).where(*filters)
+            select(
+                func.coalesce(
+                    func.sum(InventoryItem.current_stock * InventoryItem.purchase_price_net), 0
+                )
+            ).where(*filters)
         )
         return {
             "parts_count": Decimal(total_count),

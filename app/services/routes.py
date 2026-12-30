@@ -8,6 +8,7 @@ from flask import abort, current_app, flash, redirect, render_template, request,
 from flask_login import current_user, login_required
 from sqlalchemy.exc import OperationalError
 
+from app.core.security import current_company_id
 from app.estimate_approval.service import (
     EstimateApprovalNotFoundError,
     EstimateApprovalPermissionError,
@@ -18,15 +19,25 @@ from app.extensions import db
 from app.models.service_estimate import SERVICE_ESTIMATE_STATUS_LABELS
 
 from . import bp
-from .forms import EstimateCreateForm, EstimateItemForm, EstimateReorderForm, EstimateSendForm, EstimateStatusForm
-from .service import EstimateNotFoundError, EstimateService, EstimateValidationError, estimate_service
-
+from .forms import (
+    EstimateCreateForm,
+    EstimateItemForm,
+    EstimateReorderForm,
+    EstimateSendForm,
+    EstimateStatusForm,
+)
+from .service import (
+    EstimateNotFoundError,
+    EstimateService,
+    EstimateValidationError,
+    estimate_service,
+)
 
 logger = logging.getLogger(__name__)
 
 
-def _company_id() -> int | None:
-    return getattr(current_user, "company_id", None)
+def _company_id() -> int:
+    return current_company_id(current_user)
 
 
 def _branch_id() -> int | None:
@@ -82,7 +93,9 @@ def create_from_order(order_id: int):
 @login_required
 def details(estimate_id: int):
     company_id = _company_id()
-    estimate = estimate_service.get_estimate(estimate_id=estimate_id, company_id=company_id, branch_id=_branch_id())
+    estimate = estimate_service.get_estimate(
+        estimate_id=estimate_id, company_id=company_id, branch_id=_branch_id()
+    )
     if estimate is None:
         abort(404)
 
@@ -101,11 +114,16 @@ def details(estimate_id: int):
         else None
     )
     approval_link = (
-        estimate_approval_service.generate_public_link(token_value=active_token.token, base_url=request.url_root)
+        estimate_approval_service.generate_public_link(
+            token_value=active_token.token, base_url=request.url_root
+        )
         if active_token is not None
         else None
     )
-    is_admin = any((role.name or "").strip().lower() == "administrator" for role in getattr(current_user, "roles", []))
+    is_admin = any(
+        (role.name or "").strip().lower() == "administrator"
+        for role in getattr(current_user, "roles", [])
+    )
 
     return render_template(
         "services/details.html",
@@ -117,7 +135,9 @@ def details(estimate_id: int):
         status_form=status_form,
         status_labels=estimate_service.get_status_labels(),
         item_source_labels=estimate_service.get_item_source_labels(),
-        latest_versions=estimate_service.list_estimates_for_order(order_id=estimate.service_order_id, company_id=company_id, branch_id=_branch_id()),
+        latest_versions=estimate_service.list_estimates_for_order(
+            order_id=estimate.service_order_id, company_id=company_id, branch_id=_branch_id()
+        ),
         approval_link=approval_link,
         has_active_approval_token=active_token is not None,
         is_admin=is_admin,
@@ -227,7 +247,10 @@ def send(estimate_id: int):
             branch_id=branch_id,
             user_id=user_id,
         )
-        flash("Kosztorys został wysłany bez linku akceptacji (moduł akceptacji niedostępny).", "warning")
+        flash(
+            "Kosztorys został wysłany bez linku akceptacji (moduł akceptacji niedostępny).",
+            "warning",
+        )
         return redirect(url_for("services.details", estimate_id=estimate_id))
     except EstimateApprovalNotFoundError as exc:
         abort(404, description=str(exc))
@@ -255,7 +278,9 @@ def copy_link(estimate_id: int):
         flash("Brak aktywnego linku. Najpierw wyślij kosztorys do klienta.", "warning")
         return redirect(url_for("services.details", estimate_id=estimate_id))
 
-    link = estimate_approval_service.generate_public_link(token_value=token.token, base_url=request.url_root)
+    link = estimate_approval_service.generate_public_link(
+        token_value=token.token, base_url=request.url_root
+    )
     flash(f"Link do akceptacji: {link}", "info")
     return redirect(url_for("services.details", estimate_id=estimate_id))
 
@@ -286,7 +311,10 @@ def revoke_approval(estimate_id: int):
     company_id = _company_id()
     if company_id is None:
         abort(404)
-    is_admin = any((role.name or "").strip().lower() == "administrator" for role in getattr(current_user, "roles", []))
+    is_admin = any(
+        (role.name or "").strip().lower() == "administrator"
+        for role in getattr(current_user, "roles", [])
+    )
 
     try:
         estimate_approval_service.revoke_approval(

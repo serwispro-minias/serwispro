@@ -1,5 +1,30 @@
 // Shared, context-declared keyboard support. Page actions opt in with data attributes.
 (() => {
+    const csrfMeta = typeof document.querySelector === 'function' ? document.querySelector('meta[name="csrf-token"]') : null;
+    const csrfValue = csrfMeta?.getAttribute('content') || '';
+    const ensureCsrfToken = (root = document) => {
+        if (!csrfValue) return;
+        root.querySelectorAll?.('form[method="post" i], form[method="POST" i]').forEach((form) => {
+            if (form.querySelector('input[name="csrf_token"]')) return;
+            const token = document.createElement('input');
+            token.type = 'hidden';
+            token.name = 'csrf_token';
+            token.value = csrfValue;
+            form.prepend(token);
+        });
+    };
+    ensureCsrfToken();
+    if (window.MutationObserver && document.body) {
+        new MutationObserver((records) => records.forEach((record) => {
+            record.addedNodes.forEach((node) => {
+                if (node instanceof Element) {
+                    if (node.matches('form[method="post" i], form[method="POST" i]')) ensureCsrfToken(node.parentElement || document);
+                    else ensureCsrfToken(node);
+                }
+            });
+        })).observe(document.body, { childList: true, subtree: true });
+    }
+
     const editable = (target) => target instanceof Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'));
     const visible = (element) => Boolean(element && element.getClientRects().length && !element.disabled);
     const firstVisible = (selector) => [...document.querySelectorAll(selector)].find(visible);
@@ -315,6 +340,24 @@
                 const dependentField = input.dataset.searchParamInput && document.getElementById(input.dataset.searchParamInput);
                 if (input.dataset.searchParamName && dependentField?.value) {
                     url.searchParams.set(input.dataset.searchParamName, dependentField.value);
+                }
+                if (input.dataset.searchParamInputs) {
+                    const dependencies = JSON.parse(input.dataset.searchParamInputs);
+                    Object.entries(dependencies).forEach(([parameter, elementId]) => {
+                        const value = document.getElementById(elementId)?.value;
+                        if (value) url.searchParams.set(parameter, value);
+                    });
+                }
+                if (input.dataset.searchParamInputs) {
+                    try {
+                        const dependencies = JSON.parse(input.dataset.searchParamInputs);
+                        Object.entries(dependencies).forEach(([parameter, elementId]) => {
+                            const value = document.getElementById(elementId)?.value;
+                            if (value) url.searchParams.set(parameter, value);
+                        });
+                    } catch {
+                        throw new Error('Invalid contextual-search dependency configuration');
+                    }
                 }
                 if (input.dataset.searchParamOrderId) url.searchParams.set('order_id', input.dataset.searchParamOrderId);
                 const response = await fetch(url, { signal: state.controller.signal, headers: { 'X-Requested-With': 'XMLHttpRequest' } });

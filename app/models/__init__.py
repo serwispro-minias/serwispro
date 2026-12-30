@@ -154,6 +154,7 @@ from app.models.stock_issue import (
 )
 from app.models.stock_issue_item import StockIssueItem
 from app.models.user import User
+from app.models.user_permission import UserPermission
 from app.models.user_role import UserRole
 from app.models.vat_rate import VatRate
 from app.models.workflow_status import WorkflowStatus
@@ -288,4 +289,5 @@ __all__ = [
     "Setting",
     "User",
     "UserRole",
+    "UserPermission",
 ]

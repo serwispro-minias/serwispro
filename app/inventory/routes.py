@@ -8,6 +8,7 @@ from flask_login import current_user, login_required
 
 from app.catalog.exceptions import CatalogError
 from app.catalog.service import CatalogService
+from app.core.security import current_company_id
 from app.models.inventory_stock_operation import INVENTORY_OPERATION_TYPE_LABELS
 
 from . import bp
@@ -21,8 +22,8 @@ catalog_service = CatalogService()
 print_service = InventoryPrintService(service=service)
 
 
-def _company_id() -> int | None:
-    return getattr(current_user, "company_id", None)
+def _company_id() -> int:
+    return current_company_id(current_user)
 
 
 def _branch_id() -> int | None:
@@ -66,7 +67,9 @@ def create_part():
     if form.validate_on_submit():
         try:
             if form.current_stock.data != 0:
-                raise InventoryValidationError("Nowy produkt musi mieć stan 0. Przyjęcie wykonaj dokumentem magazynowym.")
+                raise InventoryValidationError(
+                    "Nowy produkt musi mieć stan 0. Przyjęcie wykonaj dokumentem magazynowym."
+                )
             part = service.create_part(
                 form.data,
                 company_id=_company_id(),
@@ -118,11 +121,18 @@ def edit_part(part_id: int):
             if _branch_id() is not None and part.branch_id not in {None, _branch_id()}:
                 abort(404)
             if Decimal(form.current_stock.data) != Decimal(part.current_stock):
-                raise InventoryValidationError("Edycja kartoteki nie zmienia stanu. Użyj jawnej korekty lub dokumentu magazynowego.")
+                raise InventoryValidationError(
+                    "Edycja kartoteki nie zmienia stanu. Użyj jawnej korekty lub dokumentu magazynowego."
+                )
             payload = dict(form.data)
             payload["is_active"] = form.is_active.data == "1"
-            catalog_service.update_entity(catalog_service.parts, part_id, payload,
-                company_id=_company_id(), branch_id=_branch_id())
+            catalog_service.update_entity(
+                catalog_service.parts,
+                part_id,
+                payload,
+                company_id=_company_id(),
+                branch_id=_branch_id(),
+            )
         except (InventoryValidationError, InventoryNotFoundError, CatalogError) as exc:
             flash(str(exc), "danger")
         else:
@@ -137,6 +147,7 @@ def edit_part(part_id: int):
 def add_operation(part_id: int):
     from app.stock_issues.exceptions import StockIssuePermissionError
     from app.stock_issues.service import stock_issue_service
+
     try:
         stock_issue_service._assert_manage(current_user)
     except StockIssuePermissionError:
@@ -148,11 +159,14 @@ def add_operation(part_id: int):
 
     try:
         catalog_service.add_stock_movement(
-            entity_type="part", entity_id=part_id,
+            entity_type="part",
+            entity_id=part_id,
             movement_type=form.operation_type.data,
             quantity=form.quantity.data,
-            reference_type="ADJUSTMENT", reference_id=form.document_number.data,
-            note=form.comment.data, actor=current_user,
+            reference_type="ADJUSTMENT",
+            reference_id=form.document_number.data,
+            note=form.comment.data,
+            actor=current_user,
             company_id=_company_id(),
             branch_id=_branch_id(),
             user_id=_user_id(),

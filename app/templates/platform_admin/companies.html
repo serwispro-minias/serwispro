@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+
+{% block title %}Firmy — platforma{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h3 mb-0">Firmy</h1>
+    <div><a class="btn btn-outline-secondary" href="{{ url_for('platform_admin.dashboard') }}">Panel</a> <a
+            class="btn btn-primary" href="{{ url_for('platform_admin.company_create') }}">Dodaj firmę</a></div>
+</div>
+<form method="get" class="row g-2 mb-3">
+    <div class="col-md-7"><input class="form-control" name="q" value="{{ query }}"
+            placeholder="Nazwa, NIP, prefix, e-mail lub miejscowość"></div>
+    <div class="col-md-3"><select class="form-select" name="status">
+            <option value="all">Wszystkie</option>
+            <option value="active" {{ 'selected' if status=='active' }}>Aktywne</option>
+            <option value="inactive" {{ 'selected' if status=='inactive' }}>Nieaktywne</option>
+        </select></div>
+    <div class="col-md-2"><button class="btn btn-outline-primary w-100">Filtruj</button></div>
+</form>
+<div class="table-responsive">
+    <table class="table table-hover align-middle">
+        <thead>
+            <tr>
+                <th>Firma</th>
+                <th>NIP</th>
+                <th>Kontakt</th>
+                <th>Użytkownicy</th>
+                <th>Status</th>
+                <th>Utworzono</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>{% for company, user_count in rows %}<tr>
+                <td><strong>{{ company.name }}</strong>
+                    <div class="small text-muted">{{ company.city or '' }} {{ company.postal_code or '' }}</div>
+                </td>
+                <td>{{ company.nip or '-' }}</td>
+                <td>{{ company.email or '-' }}<div class="small text-muted">{{ company.phone or '' }}</div>
+                </td>
+                <td>{{ user_count }}</td>
+                <td>{{ 'Aktywna' if company.is_active else 'Nieaktywna' }}</td>
+                <td>{{ company.created_at.strftime('%Y-%m-%d') if company.created_at else '-' }}</td>
+                <td><a class="btn btn-sm btn-outline-primary"
+                        href="{{ url_for('platform_admin.company_details', company_id=company.id) }}">Szczegóły</a></td>
+            </tr>{% else %}<tr>
+                <td colspan="7" class="text-muted">Brak wyników.</td>
+            </tr>{% endfor %}</tbody>
+    </table>
+</div>
+{% endblock %}

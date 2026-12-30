@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from app.models.company import Company
     from app.models.role import Role
     from app.models.role_permission import RolePermission
+    from app.models.user_permission import UserPermission
 
 
 class Permission(BaseTenantModel):
@@ -32,6 +33,9 @@ class Permission(BaseTenantModel):
         "RolePermission",
         back_populates="permission",
         lazy="select",
+    )
+    user_permissions: Mapped[List["UserPermission"]] = relationship(
+        "UserPermission", back_populates="permission", lazy="select"
     )
 
     def __repr__(self) -> str:

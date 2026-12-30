@@ -24,6 +24,7 @@ from flask_wtf.csrf import generate_csrf
 from itsdangerous import BadSignature, URLSafeSerializer
 from sqlalchemy.exc import OperationalError
 
+from app.core.security import current_company_id
 from app.customers.exceptions import CustomerAlreadyExistsError, CustomerValidationError
 from app.customers.forms import CustomerForm
 from app.customers.repository import CustomerRepository
@@ -105,8 +106,8 @@ readiness_service = OrderReadinessService()
 logger = logging.getLogger(__name__)
 
 
-def _company_id() -> int | None:
-    return getattr(current_user, "company_id", None)
+def _company_id() -> int:
+    return current_company_id(current_user)
 
 
 def _branch_id() -> int | None:
@@ -131,8 +132,12 @@ def _populate_form_choices(
     form.device_id.choices = [(-1, "Wybierz urządzenie")]
     form.device_id.validate_choice = False
     form.order_type.choices = ORDER_TYPE_CHOICES
-    if company_id is not None and _ensure_workflow_seed(company_id=company_id, branch_id=_branch_id()):
-        form.status.choices = workflow_service.get_status_choices(company_id=company_id, branch_id=_branch_id())
+    if company_id is not None and _ensure_workflow_seed(
+        company_id=company_id, branch_id=_branch_id()
+    ):
+        form.status.choices = workflow_service.get_status_choices(
+            company_id=company_id, branch_id=_branch_id()
+        )
     else:
         form.status.choices = SERVICE_ORDER_STATUS_CHOICES
     form.priority.choices = SERVICE_ORDER_PRIORITY_CHOICES
@@ -159,11 +164,17 @@ def _action_form(company_id: int) -> OrderActionForm:
     return form
 
 
-def _order_part_usage_form(company_id: int | None) -> tuple[OrderPartUsageForm, dict[int, str], dict[int, str]]:
+def _order_part_usage_form(
+    company_id: int | None,
+) -> tuple[OrderPartUsageForm, dict[int, str], dict[int, str]]:
     form = OrderPartUsageForm()
-    parts_page = inventory_service.list_parts(page=1, per_page=1000, company_id=company_id, query_text=None)
+    parts_page = inventory_service.list_parts(
+        page=1, per_page=1000, company_id=company_id, query_text=None
+    )
     parts = parts_page["items"]
-    form.part_id.choices = [(-1, "Wybierz produkt")] + [(part.id, f"{part.code} | {part.name}") for part in parts]
+    form.part_id.choices = [(-1, "Wybierz produkt")] + [
+        (part.id, f"{part.code} | {part.name}") for part in parts
+    ]
     part_price_map = {part.id: f"{part.sale_price_net:.2f}" for part in parts}
     part_vat_map = {part.id: f"{(part.vat.rate if part.vat else 0):.2f}" for part in parts}
     return form, part_price_map, part_vat_map
@@ -201,7 +212,9 @@ def _photo_filter_form(
     if "photo_type" not in request.args:
         form.photo_type.data = ""
     try:
-        form.author_id.choices = photo_service.author_choices(order_id=order_id, company_id=company_id, branch_id=branch_id)
+        form.author_id.choices = photo_service.author_choices(
+            order_id=order_id, company_id=company_id, branch_id=branch_id
+        )
     except OperationalError:
         form.author_id.choices = [(-1, "Wszyscy autorzy")]
     form.author_id.data = request.args.get("author_id", type=int, default=-1)
@@ -293,7 +306,9 @@ def _ensure_workflow_seed(*, company_id: int, branch_id: int | None) -> bool:
         return False
 
 
-def _status_choices_for_scope(*, company_id: int | None, branch_id: int | None) -> list[tuple[str, str]]:
+def _status_choices_for_scope(
+    *, company_id: int | None, branch_id: int | None
+) -> list[tuple[str, str]]:
     if company_id is None:
         return list(SERVICE_ORDER_STATUS_CHOICES)
     if not _ensure_workflow_seed(company_id=company_id, branch_id=branch_id):
@@ -360,7 +375,9 @@ def index():
     )
 
     search_form = OrderSearchForm(request.args, meta={"csrf": False})
-    search_form.customer_id.choices = [(0, "Wszyscy klienci")] + service.get_customer_choices(company_id)
+    search_form.customer_id.choices = [(0, "Wszyscy klienci")] + service.get_customer_choices(
+        company_id
+    )
     dynamic_statuses = _status_choices_for_scope(company_id=company_id, branch_id=branch_id)
     search_form.status.choices = [("", "Wszystkie statusy")] + dynamic_statuses
     search_form.sort_by.choices = [
@@ -412,11 +429,17 @@ def index():
 @login_required
 def create():
     form = OrderForm()
-    photo_draft_token = (request.form.get("photo_draft_token") or "").strip() if request.method == "POST" else ""
+    photo_draft_token = (
+        (request.form.get("photo_draft_token") or "").strip() if request.method == "POST" else ""
+    )
     if request.method == "GET":
         form.intake_date.data = date.today()
     company_id = _company_id()
-    customer_id = request.form.get("customer_id", type=int) if request.method == "POST" else request.args.get("customer_id", type=int)
+    customer_id = (
+        request.form.get("customer_id", type=int)
+        if request.method == "POST"
+        else request.args.get("customer_id", type=int)
+    )
     _populate_form_choices(form, company_id=company_id, customer_id=customer_id)
 
     if form.validate_on_submit():
@@ -424,7 +447,9 @@ def create():
             payload = dict(form.data)
             payload["warranty_repair"] = form.order_type.data == "WARRANTY"
             payload["created_by"] = getattr(current_user, "id", None)
-            service_order = service.create_service_order(payload, company_id=company_id, branch_id=_branch_id())
+            service_order = service.create_service_order(
+                payload, company_id=company_id, branch_id=_branch_id()
+            )
         except ServiceOrderValidationError as exc:
             flash(str(exc), "danger")
         else:
@@ -438,20 +463,36 @@ def create():
             except ValueError:
                 draft_uuid = None
             signed_photo_token = (
-                _photo_draft_serializer().dumps({
-                    "draft": draft_uuid,
-                    "order_id": service_order.id,
-                    "company_id": company_id,
-                    "user_id": getattr(current_user, "id", None),
-                })
+                _photo_draft_serializer().dumps(
+                    {
+                        "draft": draft_uuid,
+                        "order_id": service_order.id,
+                        "company_id": company_id,
+                        "user_id": getattr(current_user, "id", None),
+                    }
+                )
                 if draft_uuid
                 else None
             )
-            return redirect(url_for("orders.details", order_id=service_order.id, **({"pending_photo_token": signed_photo_token} if signed_photo_token else {})))
+            return redirect(
+                url_for(
+                    "orders.details",
+                    order_id=service_order.id,
+                    **({"pending_photo_token": signed_photo_token} if signed_photo_token else {}),
+                )
+            )
 
-    selected_customer = customer_service.get_customer(customer_id, company_id=company_id) if customer_id else None
-    selected_device_id = request.form.get("device_id", type=int) if request.method == "POST" else None
-    selected_device = device_service.get_device(selected_device_id, company_id=company_id) if selected_device_id else None
+    selected_customer = (
+        customer_service.get_customer(customer_id, company_id=company_id) if customer_id else None
+    )
+    selected_device_id = (
+        request.form.get("device_id", type=int) if request.method == "POST" else None
+    )
+    selected_device = (
+        device_service.get_device(selected_device_id, company_id=company_id)
+        if selected_device_id
+        else None
+    )
     has_devices = service.has_customer_devices(company_id, customer_id)
     return render_template(
         "orders/form.html",
@@ -486,7 +527,9 @@ def details(order_id: int):
     pending_prints = session.get("order_print_prompts", [])
     ask_print_intake = order_id in pending_prints
     if ask_print_intake:
-        session["order_print_prompts"] = [pending_id for pending_id in pending_prints if pending_id != order_id]
+        session["order_print_prompts"] = [
+            pending_id for pending_id in pending_prints if pending_id != order_id
+        ]
     raw_photo_token = (request.args.get("pending_photo_token") or "").strip()
     photo_draft_token = _validated_photo_draft_token(
         raw_photo_token,
@@ -521,7 +564,9 @@ def details(order_id: int):
         status_form.new_status.data = status_form.new_status.choices[0][0]
     item_form = _order_item_form(_company_id())
     try:
-        items = order_item_service.list_items(order_id=order_id, company_id=_company_id(), branch_id=_branch_id())
+        items = order_item_service.list_items(
+            order_id=order_id, company_id=_company_id(), branch_id=_branch_id()
+        )
     except OperationalError:
         items = []
     item_totals = order_item_service.compute_totals(items)
@@ -538,27 +583,37 @@ def details(order_id: int):
         branch_id=branch_id,
     )
     try:
-        estimates = estimate_service.list_estimates_for_order(order_id=order_id, company_id=company_id, branch_id=branch_id)
+        estimates = estimate_service.list_estimates_for_order(
+            order_id=order_id, company_id=company_id, branch_id=branch_id
+        )
     except OperationalError:
         estimates = []
 
-    photo_filter_form = _photo_filter_form(order_id=order_id, company_id=company_id, branch_id=branch_id) if company_id is not None else ServiceOrderPhotoFilterForm(meta={"csrf": False})
+    photo_filter_form = (
+        _photo_filter_form(order_id=order_id, company_id=company_id, branch_id=branch_id)
+        if company_id is not None
+        else ServiceOrderPhotoFilterForm(meta={"csrf": False})
+    )
     photo_upload_form = _photo_upload_form(default_type="RECEPTION")
     photo_delete_form = ServiceOrderPhotoDeleteForm()
     annotation_create_form = PhotoAnnotationCreateForm()
     annotation_update_form = PhotoAnnotationUpdateForm()
     annotation_delete_form = PhotoAnnotationDeleteForm()
     try:
-        photos = photo_service.list_photos(
-            order_id=order_id,
-            company_id=company_id,
-            branch_id=branch_id,
-            photo_type=(photo_filter_form.photo_type.data or None),
-            date_from=photo_filter_form.date_from.data,
-            date_to=photo_filter_form.date_to.data,
-            author_id=photo_filter_form.author_id.data,
-            only_customer_visible=photo_service.is_customer_portal_user(),
-        ) if company_id is not None else []
+        photos = (
+            photo_service.list_photos(
+                order_id=order_id,
+                company_id=company_id,
+                branch_id=branch_id,
+                photo_type=(photo_filter_form.photo_type.data or None),
+                date_from=photo_filter_form.date_from.data,
+                date_to=photo_filter_form.date_to.data,
+                author_id=photo_filter_form.author_id.data,
+                only_customer_visible=photo_service.is_customer_portal_user(),
+            )
+            if company_id is not None
+            else []
+        )
     except OperationalError:
         photos = []
 
@@ -603,7 +658,11 @@ def details(order_id: int):
         annotation_create_form=annotation_create_form,
         annotation_update_form=annotation_update_form,
         annotation_delete_form=annotation_delete_form,
-        readiness=readiness_service.build(order_id=order_id, company_id=company_id, branch_id=branch_id) if company_id is not None else None,
+        readiness=(
+            readiness_service.build(order_id=order_id, company_id=company_id, branch_id=branch_id)
+            if company_id is not None
+            else None
+        ),
     )
 
 
@@ -613,22 +672,43 @@ def readiness(order_id: int):
     company_id = _company_id()
     if company_id is None:
         abort(404)
-    summary = readiness_service.build(order_id=order_id, company_id=company_id, branch_id=_branch_id())
+    summary = readiness_service.build(
+        order_id=order_id, company_id=company_id, branch_id=_branch_id()
+    )
     return jsonify(summary)
 
 
 @bp.route("/<int:order_id>/readiness/reserve", methods=["POST"])
 @login_required
 def reserve_available_for_readiness(order_id: int):
-    if not (_current_user_role_names() & {"administrator", "kierownik", "mechanik", "technik", "technician", "magazyn", "magazynier", "zakupy", "warehouse"}):
+    if not (
+        _current_user_role_names()
+        & {
+            "administrator",
+            "kierownik",
+            "mechanik",
+            "technik",
+            "technician",
+            "magazyn",
+            "magazynier",
+            "zakupy",
+            "warehouse",
+        }
+    ):
         abort(403)
     company_id = _company_id()
     if company_id is None:
         abort(404)
     from .forms import ReadinessReserveForm
+
     if not ReadinessReserveForm().validate_on_submit():
         return jsonify({"ok": False, "message": "Nieprawidłowy formularz lub token CSRF."}), 400
-    if order_item_service.repository.get_order(order_id=order_id, company_id=company_id, branch_id=_branch_id()) is None:
+    if (
+        order_item_service.repository.get_order(
+            order_id=order_id, company_id=company_id, branch_id=_branch_id()
+        )
+        is None
+    ):
         abort(404)
 
     from app.catalog.exceptions import CatalogError
@@ -636,9 +716,13 @@ def reserve_available_for_readiness(order_id: int):
 
     reserved_count = 0
     try:
-        summary = readiness_service.build(order_id=order_id, company_id=company_id, branch_id=_branch_id())
+        summary = readiness_service.build(
+            order_id=order_id, company_id=company_id, branch_id=_branch_id()
+        )
         for line in summary["lines"]:
-            available_to_reserve = min(Decimal(str(line["required"])), Decimal(str(line["available"])))
+            available_to_reserve = min(
+                Decimal(str(line["required"])), Decimal(str(line["available"]))
+            )
             already_reserved = Decimal(str(line["reserved"]))
             quantity = max(Decimal("0"), available_to_reserve - already_reserved)
             if quantity <= 0:
@@ -660,7 +744,15 @@ def reserve_available_for_readiness(order_id: int):
     except Exception:
         db.session.rollback()
         raise
-    return jsonify({"ok": True, "reserved_count": reserved_count, "summary": readiness_service.build(order_id=order_id, company_id=company_id, branch_id=_branch_id())})
+    return jsonify(
+        {
+            "ok": True,
+            "reserved_count": reserved_count,
+            "summary": readiness_service.build(
+                order_id=order_id, company_id=company_id, branch_id=_branch_id()
+            ),
+        }
+    )
 
 
 def _send_protocol_pdf(*, content: bytes, filename: str, as_attachment: bool):
@@ -695,7 +787,9 @@ def print_intake_protocol(order_id: int):
         abort(404)
 
     mode = (request.args.get("mode") or "inline").strip().lower()
-    return _send_protocol_pdf(content=document.content, filename=document.filename, as_attachment=(mode == "download"))
+    return _send_protocol_pdf(
+        content=document.content, filename=document.filename, as_attachment=(mode == "download")
+    )
 
 
 @bp.route("/<int:order_id>/print/release")
@@ -721,7 +815,9 @@ def print_release_protocol(order_id: int):
         abort(404)
 
     mode = (request.args.get("mode") or "inline").strip().lower()
-    return _send_protocol_pdf(content=document.content, filename=document.filename, as_attachment=(mode == "download"))
+    return _send_protocol_pdf(
+        content=document.content, filename=document.filename, as_attachment=(mode == "download")
+    )
 
 
 @bp.route("/<int:order_id>/print/preview")
@@ -744,7 +840,11 @@ def edit(order_id: int):
         abort(404)
 
     form = OrderForm(obj=service_order)
-    customer_id = request.form.get("customer_id", type=int) if request.method == "POST" else service_order.customer_id
+    customer_id = (
+        request.form.get("customer_id", type=int)
+        if request.method == "POST"
+        else service_order.customer_id
+    )
     _populate_form_choices(form, company_id=company_id, customer_id=customer_id)
 
     if request.method == "GET":
@@ -759,7 +859,9 @@ def edit(order_id: int):
             payload = dict(form.data)
             payload["warranty_repair"] = form.order_type.data == "WARRANTY"
             payload["updated_by"] = getattr(current_user, "id", None)
-            service_order = service.update_service_order(order_id, payload, company_id=company_id, branch_id=_branch_id())
+            service_order = service.update_service_order(
+                order_id, payload, company_id=company_id, branch_id=_branch_id()
+            )
         except ServiceOrderNotFoundError:
             abort(404)
         except ServiceOrderValidationError as exc:
@@ -768,7 +870,9 @@ def edit(order_id: int):
             flash("Zlecenie zostało zaktualizowane.", "success")
             return redirect(url_for("orders.details", order_id=service_order.id))
 
-    has_devices = service.has_customer_devices(company_id, customer_id) or service_order.device_id is not None
+    has_devices = (
+        service.has_customer_devices(company_id, customer_id) or service_order.device_id is not None
+    )
     timeline_form = _timeline_form()
     try:
         part_usage_form, part_price_map, part_vat_map = _order_part_usage_form(company_id)
@@ -783,7 +887,9 @@ def edit(order_id: int):
     except OperationalError:
         timeline_entries = []
     try:
-        part_usages = inventory_service.list_order_usages(order_id=order_id, company_id=company_id, branch_id=_branch_id())
+        part_usages = inventory_service.list_order_usages(
+            order_id=order_id, company_id=company_id, branch_id=_branch_id()
+        )
     except OperationalError:
         part_usages = []
     part_usage_totals = inventory_service.compute_order_usage_totals(part_usages)
@@ -808,7 +914,9 @@ def edit(order_id: int):
         order=service_order,
         has_devices=has_devices,
         selected_customer_id=customer_id,
-        selected_customer_label=_customer_label(service_order.customer) if service_order.customer else "",
+        selected_customer_label=(
+            _customer_label(service_order.customer) if service_order.customer else ""
+        ),
         selected_device_id=service_order.device_id,
         selected_device_label=_device_label(service_order.device) if service_order.device else "",
         order_id=service_order.id,
@@ -879,7 +987,9 @@ def change_status(order_id: int):
     else:
         flash("Status zlecenia został zaktualizowany.", "success")
         if result.sent_channels:
-            flash(f"Automatycznie wysłano powiadomienia: {', '.join(result.sent_channels)}.", "info")
+            flash(
+                f"Automatycznie wysłano powiadomienia: {', '.join(result.sent_channels)}.", "info"
+            )
 
         if not result.sent_channels:
             drafts = notification_service.draft_for_status_change(
@@ -890,7 +1000,13 @@ def change_status(order_id: int):
             )
             if drafts:
                 flash("Dostępna jest propozycja automatycznego powiadomienia klienta.", "info")
-                return redirect(url_for("orders.communication_proposal", order_id=order_id, status=result.order.status))
+                return redirect(
+                    url_for(
+                        "orders.communication_proposal",
+                        order_id=order_id,
+                        status=result.order.status,
+                    )
+                )
 
     return redirect(url_for("orders.details", order_id=order_id))
 
@@ -913,7 +1029,9 @@ def communication_proposal(order_id: int):
         flash("Brak dostępnych automatycznych powiadomień dla wybranego statusu.", "warning")
         return redirect(url_for("orders.details", order_id=order_id))
 
-    preferred_channel = (request.args.get("channel") or request.form.get("channel") or drafts[0].channel).upper()
+    preferred_channel = (
+        request.args.get("channel") or request.form.get("channel") or drafts[0].channel
+    ).upper()
     draft = next((item for item in drafts if item.channel == preferred_channel), drafts[0])
     form = _notification_form(draft.channel)
 
@@ -927,7 +1045,9 @@ def communication_proposal(order_id: int):
 
     if form.validate_on_submit():
         action = request.form.get("action") or "send"
-        template_id = int(form.template_id.data) if (form.template_id.data or "").strip().isdigit() else None
+        template_id = (
+            int(form.template_id.data) if (form.template_id.data or "").strip().isdigit() else None
+        )
 
         if action == "cancel":
             notification_service.cancel_draft(
@@ -1005,7 +1125,9 @@ def compose_communication(order_id: int):
 
     if form.validate_on_submit():
         action = request.form.get("action") or "send"
-        template_id = int(form.template_id.data) if (form.template_id.data or "").strip().isdigit() else None
+        template_id = (
+            int(form.template_id.data) if (form.template_id.data or "").strip().isdigit() else None
+        )
 
         if action == "cancel":
             notification_service.cancel_draft(
@@ -1268,7 +1390,10 @@ def delete_action(order_id: int, action_id: int):
 @bp.route("/<int:order_id>/parts/consume", methods=["POST"])
 @login_required
 def add_order_part_usage(order_id: int):
-    if not (_current_user_role_names() & {"administrator", "magazyn", "magazynier", "zakupy", "warehouse"}):
+    if not (
+        _current_user_role_names()
+        & {"administrator", "magazyn", "magazynier", "zakupy", "warehouse"}
+    ):
         abort(403)
     company_id = _company_id()
     if company_id is None:
@@ -1285,12 +1410,21 @@ def add_order_part_usage(order_id: int):
         )
         return jsonify({"ok": False, "form_html": form_html}), 400
 
-    order = order_item_service.repository.get_order(order_id=order_id, company_id=company_id, branch_id=_branch_id())
+    order = order_item_service.repository.get_order(
+        order_id=order_id, company_id=company_id, branch_id=_branch_id()
+    )
     if order is None:
         abort(404)
-    return jsonify({"ok": False,
-        "message": "Zużycie rozlicz w zakładce Części i usługi przez dokument RW.",
-        "url": url_for("orders.details", order_id=order_id, tab="items")}), 409
+    return (
+        jsonify(
+            {
+                "ok": False,
+                "message": "Zużycie rozlicz w zakładce Części i usługi przez dokument RW.",
+                "url": url_for("orders.details", order_id=order_id, tab="items"),
+            }
+        ),
+        409,
+    )
 
 
 @bp.route("/<int:order_id>/items/search")
@@ -1309,14 +1443,29 @@ def search_order_items(order_id: int):
         return jsonify({"ok": False, "message": "Nie znaleziono zlecenia."}), 404
 
     query_text = request.args.get("q")
-    items = order_item_service.search_catalog_items(query_text=query_text, company_id=company_id, branch_id=_branch_id())
+    items = order_item_service.search_catalog_items(
+        query_text=query_text, company_id=company_id, branch_id=_branch_id()
+    )
     return jsonify({"ok": True, "items": items})
 
 
 @bp.route("/<int:order_id>/items", methods=["POST"])
 @login_required
 def add_order_item(order_id: int):
-    if not (_current_user_role_names() & {"administrator", "kierownik", "mechanik", "technik", "technician", "magazyn", "magazynier", "zakupy", "warehouse"}):
+    if not (
+        _current_user_role_names()
+        & {
+            "administrator",
+            "kierownik",
+            "mechanik",
+            "technik",
+            "technician",
+            "magazyn",
+            "magazynier",
+            "zakupy",
+            "warehouse",
+        }
+    ):
         abort(403)
     company_id = _company_id()
     if company_id is None:
@@ -1355,12 +1504,18 @@ def add_order_item(order_id: int):
         return jsonify({"ok": False, "form_html": form_html}), 400
 
     refreshed_form = _order_item_form(company_id)
-    items = order_item_service.list_items(order_id=order_id, company_id=company_id, branch_id=_branch_id())
+    items = order_item_service.list_items(
+        order_id=order_id, company_id=company_id, branch_id=_branch_id()
+    )
     totals = order_item_service.compute_totals(items)
     return jsonify(
         {
             "ok": True,
-            "form_html": render_template("orders/partials/order_item_form.html", order={"id": order_id}, item_form=refreshed_form),
+            "form_html": render_template(
+                "orders/partials/order_item_form.html",
+                order={"id": order_id},
+                item_form=refreshed_form,
+            ),
             "list_html": render_template(
                 "orders/partials/order_item_table.html",
                 order_items=items,
@@ -1379,7 +1534,10 @@ def add_order_item(order_id: int):
 @bp.route("/<int:order_id>/items/<int:item_id>/use", methods=["POST"])
 @login_required
 def use_order_item(order_id: int, item_id: int):
-    if not (_current_user_role_names() & {"administrator", "magazyn", "magazynier", "zakupy", "warehouse"}):
+    if not (
+        _current_user_role_names()
+        & {"administrator", "magazyn", "magazynier", "zakupy", "warehouse"}
+    ):
         abort(403)
     company_id = _company_id()
     if company_id is None:
@@ -1410,7 +1568,20 @@ def use_order_item(order_id: int, item_id: int):
 @bp.route("/<int:order_id>/items/<int:item_id>/return", methods=["POST"])
 @login_required
 def return_order_item(order_id: int, item_id: int):
-    if not (_current_user_role_names() & {"administrator", "kierownik", "mechanik", "technik", "technician", "magazyn", "magazynier", "zakupy", "warehouse"}):
+    if not (
+        _current_user_role_names()
+        & {
+            "administrator",
+            "kierownik",
+            "mechanik",
+            "technik",
+            "technician",
+            "magazyn",
+            "magazynier",
+            "zakupy",
+            "warehouse",
+        }
+    ):
         abort(403)
     company_id = _company_id()
     if company_id is None:
@@ -1435,7 +1606,9 @@ def return_order_item(order_id: int, item_id: int):
     except (ServiceOrderItemNotFoundError, ServiceOrderItemValidationError, ValueError) as exc:
         return jsonify({"ok": False, "message": str(exc)}), 400
 
-    items = order_item_service.list_items(order_id=order_id, company_id=company_id, branch_id=_branch_id())
+    items = order_item_service.list_items(
+        order_id=order_id, company_id=company_id, branch_id=_branch_id()
+    )
     totals = order_item_service.compute_totals(items)
     return jsonify(
         {
@@ -1516,16 +1689,18 @@ def search_order_devices():
         company_id=company_id,
         limit=limit,
     )
-    return jsonify({
-        "items": [
-            {
-                "id": device.id,
-                "display": _device_label(device),
-                "serial_number": device.serial_number,
-            }
-            for device in devices
-        ]
-    })
+    return jsonify(
+        {
+            "items": [
+                {
+                    "id": device.id,
+                    "display": _device_label(device),
+                    "serial_number": device.serial_number,
+                }
+                for device in devices
+            ]
+        }
+    )
 
 
 @bp.route("/customers/options")
@@ -1536,7 +1711,9 @@ def customer_options():
     if company_id is None:
         abort(404)
     choices = service.get_customer_choices(company_id)
-    return jsonify({"customers": [{"id": customer_id, "label": label} for customer_id, label in choices]})
+    return jsonify(
+        {"customers": [{"id": customer_id, "label": label} for customer_id, label in choices]}
+    )
 
 
 @bp.route("/modal/customers/new", methods=["GET", "POST"])
@@ -1595,7 +1772,9 @@ def modal_edit_customer(customer_id: int):
     if request.method == "POST":
         if form.validate_on_submit():
             try:
-                customer = customer_service.update_customer(customer_id, form.data, company_id=company_id)
+                customer = customer_service.update_customer(
+                    customer_id, form.data, company_id=company_id
+                )
             except (CustomerValidationError, CustomerAlreadyExistsError) as exc:
                 form.customer_type.errors.append(str(exc))
             else:
@@ -1640,7 +1819,9 @@ def modal_create_device():
             except DeviceValidationError as exc:
                 flash(str(exc), "danger")
             else:
-                return jsonify({"ok": True, "device": {"id": device.id, "label": _device_label(device)}})
+                return jsonify(
+                    {"ok": True, "device": {"id": device.id, "label": _device_label(device)}}
+                )
 
         html = render_template(
             "orders/partials/device_modal_form.html",

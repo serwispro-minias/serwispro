@@ -1,9 +1,9 @@
+from flask_login import login_required
+
 from . import bp
 
 
-@bp.route('/')
+@bp.route("/")
+@login_required
 def index():
-    return (
-        '<h1>Api module</h1>'
-        '<p>TODO: implement api routes and views.</p>'
-    )
+    return "<h1>Api module</h1>"

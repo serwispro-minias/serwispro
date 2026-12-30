@@ -5,7 +5,8 @@
     <h1 class="h3">Nowe zamówienie z katalogu</h1>
     <a class="btn btn-outline-secondary" href="{{ url_for('purchase_orders.index') }}">Powrót</a>
 </div>
-<form method="post" id="purchase-order-form" data-shortcut-save>
+<form method="post" id="purchase-order-form" data-shortcut-save
+    data-suggestion-url="{{ url_for('purchase_orders.catalog_suggestion') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="row g-3 mb-3">
         <div class="col-md-4"><label class="form-label" for="supplier_id">Dostawca</label>
@@ -36,6 +37,10 @@
                 <tr>
                     <th>Produkt</th>
                     <th>Stan</th>
+                    <th>Zarezerwowane</th>
+                    <th>Niezrealizowane zapotrzebowanie</th>
+                    <th>Nieprzyjęte z zamówień</th>
+                    <th>Sugerowana ilość</th>
                     <th>Ilość</th>
                     <th>Cena netto / szt.</th>
                     <th>Wartość netto</th>
@@ -50,50 +55,5 @@
             name="notes" rows="3"></textarea></div>
     <button class="btn btn-primary" type="submit" data-shortcut-save-submit>Utwórz zamówienie</button>
 </form>
-<script>
-    (() => {
-        const selector = document.getElementById('product-selector');
-        const search = document.getElementById('product-search');
-        const tbody = document.querySelector('#order-items tbody');
-        const empty = document.getElementById('empty-items');
-        const renumber = () => {
-            tbody.querySelectorAll('tr').forEach((row, index) => {
-                row.querySelectorAll('[data-field]').forEach(input => input.name = `items-${index}-${input.dataset.field}`);
-            });
-            empty.classList.toggle('d-none', tbody.children.length > 0);
-        };
-        const addProduct = product => {
-            if (tbody.querySelector(`tr[data-product-id="${product.id}"]`)) return;
-            const row = document.createElement('tr');
-            row.dataset.productId = product.id;
-            row.innerHTML = '<td></td><td></td><td><input class="form-control" type="number" min="1" step="1" value="1" data-field="quantity_ordered" required></td><td><input class="form-control" type="number" min="0" step="0.01" data-field="unit_price_net" required></td><td class="line-total">0.00</td><td><input type="hidden" data-field="part_id"><button class="btn btn-sm btn-outline-danger" type="button">Usuń</button></td>';
-            row.cells[0].textContent = `${product.code} | ${product.name}`;
-            row.cells[1].textContent = String(product.current_stock ?? 0);
-            row.querySelector('[data-field="part_id"]').value = product.id;
-            row.querySelector('[data-field="unit_price_net"]').value = product.purchase_price_net || '0.00';
-            const recalc = () => row.querySelector('.line-total').textContent = (Number(row.querySelector('[data-field="quantity_ordered"]').value || 0) * Number(row.querySelector('[data-field="unit_price_net"]').value || 0)).toFixed(2);
-            row.querySelectorAll('input[type="number"]').forEach(input => input.addEventListener('input', recalc));
-            row.querySelector('button').addEventListener('click', () => { row.remove(); renumber(); });
-            tbody.appendChild(row);
-            renumber();
-            recalc();
-        };
-        search.addEventListener('live-search:select', event => {
-            addProduct(event.detail);
-            selector.classList.add('d-none');
-            search.value = '';
-        });
-        document.getElementById('add-product').addEventListener('click', () => {
-            selector.classList.remove('d-none');
-            search.focus();
-        });
-        document.getElementById('purchase-order-form').addEventListener('submit', event => {
-            if (!tbody.children.length) {
-                event.preventDefault();
-                empty.classList.remove('d-none');
-                empty.classList.add('text-danger');
-            }
-        });
-    })();
-</script>
+<script src="{{ url_for('static', filename='js/purchase-order-catalog-form.js') }}" defer></script>
 {% endblock %}

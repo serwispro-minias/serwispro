@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from decimal import Decimal
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from app.extensions import db
 from app.models.notification_message import NotificationMessage
@@ -23,7 +23,6 @@ from .constants import (
 )
 from .providers import ProviderFactory
 from .repository import NotificationRepository
-
 
 PLACEHOLDER_PATTERN = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
 
@@ -56,23 +55,33 @@ class NotificationService:
         view = {
             "email_enabled": raw.get(NOTIFICATION_CONFIG_KEYS["email_enabled"], "0") or "0",
             "sms_enabled": raw.get(NOTIFICATION_CONFIG_KEYS["sms_enabled"], "0") or "0",
-            "default_sender_email": raw.get(NOTIFICATION_CONFIG_KEYS["default_sender_email"], "") or "",
+            "default_sender_email": raw.get(NOTIFICATION_CONFIG_KEYS["default_sender_email"], "")
+            or "",
             "smtp_host": raw.get(NOTIFICATION_CONFIG_KEYS["smtp_host"], "") or "",
             "smtp_port": raw.get(NOTIFICATION_CONFIG_KEYS["smtp_port"], "587") or "587",
             "smtp_login": raw.get(NOTIFICATION_CONFIG_KEYS["smtp_login"], "") or "",
             "smtp_password": raw.get(NOTIFICATION_CONFIG_KEYS["smtp_password"], "") or "",
             "smtp_use_tls": raw.get(NOTIFICATION_CONFIG_KEYS["smtp_use_tls"], "1") or "1",
             "smtp_use_ssl": raw.get(NOTIFICATION_CONFIG_KEYS["smtp_use_ssl"], "0") or "0",
-            "sms_provider_name": raw.get(NOTIFICATION_CONFIG_KEYS["sms_provider_name"], "generic_api") or "generic_api",
+            "sms_provider_name": raw.get(
+                NOTIFICATION_CONFIG_KEYS["sms_provider_name"], "generic_api"
+            )
+            or "generic_api",
             "sms_api_url": raw.get(NOTIFICATION_CONFIG_KEYS["sms_api_url"], "") or "",
             "sms_api_token": raw.get(NOTIFICATION_CONFIG_KEYS["sms_api_token"], "") or "",
             "sms_sender": raw.get(NOTIFICATION_CONFIG_KEYS["sms_sender"], "") or "",
         }
         return view
 
-    def save_config(self, *, company_id: int, branch_id: int | None, user_id: int | None, data: dict[str, str]) -> None:
+    def save_config(
+        self, *, company_id: int, branch_id: int | None, user_id: int | None, data: dict[str, str]
+    ) -> None:
+        existing = self.repository.get_settings_map(company_id=company_id, branch_id=branch_id)
+        secret_fields = {"smtp_login", "smtp_password", "sms_api_token"}
         for field, key in NOTIFICATION_CONFIG_KEYS.items():
             value = str(data.get(field, "") or "")
+            if field in secret_fields and not value:
+                value = existing.get(key, "")
             self.repository.upsert_setting(
                 company_id=company_id,
                 branch_id=branch_id,
@@ -82,7 +91,9 @@ class NotificationService:
             )
         db.session.commit()
 
-    def ensure_default_templates(self, *, company_id: int, branch_id: int | None, user_id: int | None) -> None:
+    def ensure_default_templates(
+        self, *, company_id: int, branch_id: int | None, user_id: int | None
+    ) -> None:
         if self.repository.count_templates(company_id=company_id) > 0:
             return
 
@@ -94,7 +105,9 @@ class NotificationService:
                     "Kwota odbioru: {{pickup_amount}}\n"
                     "{{company_name}} | {{company_phone}}"
                 )
-                subject = f"SerwisPRO: {label} - {{order_number}}" if channel == CHANNEL_EMAIL else None
+                subject = (
+                    f"SerwisPRO: {label} - {{order_number}}" if channel == CHANNEL_EMAIL else None
+                )
                 template = NotificationTemplate(
                     company_id=company_id,
                     branch_id=branch_id,
@@ -166,8 +179,12 @@ class NotificationService:
     def get_template(self, template_id: int, *, company_id: int) -> NotificationTemplate | None:
         return self.repository.get_template_by_id(template_id, company_id=company_id)
 
-    def list_messages_for_order(self, *, order_id: int, company_id: int | None, branch_id: int | None) -> list[NotificationMessage]:
-        return self.repository.list_messages_for_order(order_id=order_id, company_id=company_id, branch_id=branch_id)
+    def list_messages_for_order(
+        self, *, order_id: int, company_id: int | None, branch_id: int | None
+    ) -> list[NotificationMessage]:
+        return self.repository.list_messages_for_order(
+            order_id=order_id, company_id=company_id, branch_id=branch_id
+        )
 
     def render_with_context(self, text: str, context: dict[str, str]) -> str:
         def replacement(match: re.Match[str]) -> str:
@@ -176,7 +193,9 @@ class NotificationService:
 
         return PLACEHOLDER_PATTERN.sub(replacement, text or "")
 
-    def build_context_for_order(self, *, order_id: int, company_id: int, branch_id: int | None) -> dict[str, str]:
+    def build_context_for_order(
+        self, *, order_id: int, company_id: int, branch_id: int | None
+    ) -> dict[str, str]:
         order = self.repository.get_order(order_id, company_id=company_id, branch_id=branch_id)
         if order is None:
             raise NotificationError("Nie znaleziono zlecenia.")
@@ -190,8 +209,17 @@ class NotificationService:
             or f"{(order.customer.first_name or '').strip()} {(order.customer.last_name or '').strip()}".strip()
             or f"Klient #{order.customer.id}"
         )
-        device_name = " ".join(part for part in [order.device.manufacturer or "", order.device.model or ""] if part).strip() or "Urządzenie"
-        pickup_amount = order.final_cost if order.final_cost is not None else (order.estimated_cost or Decimal("0"))
+        device_name = (
+            " ".join(
+                part for part in [order.device.manufacturer or "", order.device.model or ""] if part
+            ).strip()
+            or "Urządzenie"
+        )
+        pickup_amount = (
+            order.final_cost
+            if order.final_cost is not None
+            else (order.estimated_cost or Decimal("0"))
+        )
 
         company_name = settings.get("company_name") or (company.name if company else "SerwisPRO")
         company_phone = settings.get("company_phone") or (company.phone if company else "") or "-"
@@ -206,7 +234,9 @@ class NotificationService:
             "company_phone": company_phone,
         }
 
-    def recipient_for_channel(self, *, order_id: int, company_id: int, branch_id: int | None, channel: str) -> str:
+    def recipient_for_channel(
+        self, *, order_id: int, company_id: int, branch_id: int | None, channel: str
+    ) -> str:
         order = self.repository.get_order(order_id, company_id=company_id, branch_id=branch_id)
         if order is None:
             raise NotificationError("Nie znaleziono zlecenia.")
@@ -244,7 +274,11 @@ class NotificationService:
         branch_id: int | None,
         channel: str,
     ) -> NotificationDraft:
-        event_key = STATUS_TO_EVENT_KEY.get(self.build_context_for_order(order_id=order_id, company_id=company_id, branch_id=branch_id)["status"])
+        event_key = STATUS_TO_EVENT_KEY.get(
+            self.build_context_for_order(
+                order_id=order_id, company_id=company_id, branch_id=branch_id
+            )["status"]
+        )
         template = None
         if event_key:
             template = self.repository.get_template_by_event_channel(
@@ -253,8 +287,12 @@ class NotificationService:
                 channel=channel,
             )
 
-        context = self.build_context_for_order(order_id=order_id, company_id=company_id, branch_id=branch_id)
-        recipient = self.recipient_for_channel(order_id=order_id, company_id=company_id, branch_id=branch_id, channel=channel)
+        context = self.build_context_for_order(
+            order_id=order_id, company_id=company_id, branch_id=branch_id
+        )
+        recipient = self.recipient_for_channel(
+            order_id=order_id, company_id=company_id, branch_id=branch_id, channel=channel
+        )
 
         if template is None:
             subject = "Powiadomienie SerwisPRO" if channel == CHANNEL_EMAIL else None
@@ -271,7 +309,11 @@ class NotificationService:
         return NotificationDraft(
             channel=channel,
             recipient=recipient,
-            subject=self.render_with_context(template.subject or "", context) if template.subject else None,
+            subject=(
+                self.render_with_context(template.subject or "", context)
+                if template.subject
+                else None
+            ),
             content=self.render_with_context(template.body, context),
             event_key=event_key,
             template_id=template.id,
@@ -395,7 +437,9 @@ class NotificationService:
         branch_id: int | None,
         user_id: int | None,
     ) -> NotificationMessage:
-        original = self.repository.get_message(message_id, company_id=company_id, branch_id=branch_id)
+        original = self.repository.get_message(
+            message_id, company_id=company_id, branch_id=branch_id
+        )
         if original is None or original.service_order_id != order_id:
             raise NotificationError("Nie znaleziono wiadomości do ponownej wysyłki.")
 
@@ -424,7 +468,9 @@ class NotificationService:
         branch_id: int | None,
     ) -> list[NotificationDraft]:
         config = self.config_view(company_id=company_id, branch_id=branch_id)
-        context = self.build_context_for_order(order_id=order_id, company_id=company_id, branch_id=branch_id)
+        context = self.build_context_for_order(
+            order_id=order_id, company_id=company_id, branch_id=branch_id
+        )
         drafts: list[NotificationDraft] = []
 
         for channel in [CHANNEL_EMAIL, CHANNEL_SMS]:
@@ -440,7 +486,9 @@ class NotificationService:
             if template is None:
                 continue
 
-            recipient = self.recipient_for_channel(order_id=order_id, company_id=company_id, branch_id=branch_id, channel=channel)
+            recipient = self.recipient_for_channel(
+                order_id=order_id, company_id=company_id, branch_id=branch_id, channel=channel
+            )
             if not recipient:
                 continue
 
@@ -448,7 +496,11 @@ class NotificationService:
                 NotificationDraft(
                     channel=channel,
                     recipient=recipient,
-                    subject=self.render_with_context(template.subject or "", context) if template.subject else None,
+                    subject=(
+                        self.render_with_context(template.subject or "", context)
+                        if template.subject
+                        else None
+                    ),
                     content=self.render_with_context(template.body, context),
                     event_key=event_key,
                     template_id=template.id,

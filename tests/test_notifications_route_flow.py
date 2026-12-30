@@ -10,11 +10,11 @@ from app.models.device import Device
 from app.models.notification_message import NotificationMessage
 from app.models.notification_queue import NotificationQueue
 from app.models.notification_template import NotificationTemplate
-from app.models.service_order_action import ServiceOrderAction
+from app.models.purchase_request import PurchaseRequest
 from app.models.service_order import ServiceOrder
+from app.models.service_order_action import ServiceOrderAction
 from app.models.service_order_status_history import ServiceOrderStatusHistory
 from app.models.setting import Setting
-from app.models.purchase_request import PurchaseRequest
 
 
 @pytest.fixture()
@@ -124,7 +124,9 @@ def _create_order_with_templates(company_id: int) -> int:
     return int(order.id)
 
 
-def test_status_change_proposes_notification(auth_client, app, company_id, notifications_route_schema):
+def test_status_change_proposes_notification(
+    auth_client, app, company_id, notifications_route_schema
+):
     with app.app_context():
         order_id = _create_order_with_templates(company_id)
 
@@ -144,16 +146,23 @@ def test_status_change_proposes_notification(auth_client, app, company_id, notif
     assert response.status_code == 302
 
 
-def test_settings_notifications_page_loads(auth_client, app, company_id, notifications_route_schema):
+def test_settings_notifications_page_loads(
+    auth_client, app, company_id, notifications_route_schema, monkeypatch
+):
     with app.app_context():
         _create_order_with_templates(company_id)
 
+    from app.settings import routes
+
+    monkeypatch.setattr(routes, "has_company_admin_role", lambda actor, scope: True)
     response = auth_client.get("/settings/notifications")
     assert response.status_code == 200
 
 
 @pytest.mark.parametrize("channel", ["EMAIL", "SMS"])
-def test_compose_notification_modal_loads(auth_client, app, company_id, notifications_route_schema, channel):
+def test_compose_notification_modal_loads(
+    auth_client, app, company_id, notifications_route_schema, channel
+):
     with app.app_context():
         order_id = _create_order_with_templates(company_id)
 

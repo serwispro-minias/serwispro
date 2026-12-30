@@ -3,6 +3,7 @@ from __future__ import annotations
 from flask import flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
+from app.core.security import current_company_id
 from app.models.service_order import SERVICE_ORDER_STATUS_BADGE_CLASSES, SERVICE_ORDER_STATUS_LABELS
 
 from . import bp
@@ -14,6 +15,10 @@ from .service import DeviceService
 service = DeviceService(DeviceRepository())
 
 
+def _company_id() -> int:
+    return current_company_id(current_user)
+
+
 @bp.route("/", methods=["GET"])
 @login_required
 def index():
@@ -22,20 +27,21 @@ def index():
     page = request.args.get("page", 1, type=int)
     query = request.args.get("q", "", type=str)
     per_page = 20
+    company_id = _company_id()
 
     if query:
         devices = service.search_devices(
             query=query,
             page=page,
             per_page=per_page,
-            company_id=current_user.company_id,
+            company_id=company_id,
             unassigned_only=False,
         )
     else:
         devices = service.list_devices(
             page=page,
             per_page=per_page,
-            company_id=current_user.company_id,
+            company_id=company_id,
             unassigned_only=False,
         )
 
@@ -51,7 +57,7 @@ def create():
 
     if form.validate_on_submit():
         try:
-            device = service.create_device(form.data, company_id=current_user.company_id)
+            device = service.create_device(form.data, company_id=_company_id())
             flash("Urzadzenie zostalo utworzone.", "success")
             return redirect(url_for("devices.details", device_id=device.id))
         except DeviceValidationError as exc:
@@ -65,7 +71,7 @@ def create():
 def edit(device_id: int):
     """Edit an existing device."""
 
-    device = service.get_device(device_id, company_id=current_user.company_id)
+    device = service.get_device(device_id, company_id=_company_id())
     if device is None:
         flash("Nie znaleziono urzadzenia.", "danger")
         return redirect(url_for("devices.index"))
@@ -73,7 +79,9 @@ def edit(device_id: int):
 
     if form.validate_on_submit():
         try:
-            service.update_device(device_id, form.data, company_id=current_user.company_id, allow_assigned=True)
+            service.update_device(
+                device_id, form.data, company_id=_company_id(), allow_assigned=True
+            )
             flash("Dane urzadzenia zostaly zaktualizowane.", "success")
             return redirect(url_for("devices.details", device_id=device_id))
         except DeviceValidationError as exc:
@@ -87,7 +95,7 @@ def edit(device_id: int):
 def details(device_id: int):
     """Display details page for selected device."""
 
-    device = service.get_device(device_id, company_id=current_user.company_id)
+    device = service.get_device(device_id, company_id=_company_id())
     if device is None:
         flash("Nie znaleziono urzadzenia.", "danger")
         return redirect(url_for("devices.index"))
@@ -99,7 +107,7 @@ def details(device_id: int):
     history_q = (request.args.get("history_q") or "").strip()
     history = service.get_repair_history_context(
         device_id=device.id,
-        company_id=current_user.company_id,
+        company_id=_company_id(),
         branch_id=getattr(current_user, "branch_id", None),
         query_text=history_q,
     )
@@ -123,7 +131,7 @@ def delete(device_id: int):
     """Soft delete selected device."""
 
     try:
-        service.delete_device(device_id, company_id=current_user.company_id)
+        service.delete_device(device_id, company_id=_company_id())
         flash("Urzadzenie zostalo usuniete.", "success")
     except DeviceNotFoundError:
         flash("Nie znaleziono urzadzenia.", "danger")

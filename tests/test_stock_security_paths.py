@@ -41,7 +41,12 @@ from tests.test_order_parts_settlement import (
 )
 
 BLOCKED_MOVEMENTS = (
-    "ISSUE", "RESERVATION", "RELEASE", "AUTO_ISSUE", "SALE", "RECEIPT",
+    "ISSUE",
+    "RESERVATION",
+    "RELEASE",
+    "AUTO_ISSUE",
+    "SALE",
+    "RECEIPT",
     "OPENING_BALANCE",
 )
 PRODUCT_TYPES = ("part", "material")
@@ -52,15 +57,24 @@ def test_adjustment_rolls_back_if_history_write_fails(app, settlement, monkeypat
         service = CatalogService()
         before = _state(settlement)
         actor = db.session.get(User, settlement.user_id)
+
         def fail_history(payload):
             raise RuntimeError("history unavailable")
+
         monkeypatch.setattr(service.stock, "create_movement", fail_history)
         with pytest.raises(RuntimeError, match="history unavailable"):
-            service.add_stock_movement(entity_type="part", entity_id=settlement.part_id,
-                movement_type="ADJUSTMENT", quantity=Decimal("8"),
-                reference_type="ADJUSTMENT", reference_id="SEC-ROLLBACK",
-                note="Rollback test", user_id=settlement.user_id,
-                **_scope(settlement), actor=actor)
+            service.add_stock_movement(
+                entity_type="part",
+                entity_id=settlement.part_id,
+                movement_type="ADJUSTMENT",
+                quantity=Decimal("8"),
+                reference_type="ADJUSTMENT",
+                reference_id="SEC-ROLLBACK",
+                note="Rollback test",
+                user_id=settlement.user_id,
+                **_scope(settlement),
+                actor=actor,
+            )
         assert _state(settlement) == before
 
 
@@ -69,10 +83,16 @@ def test_inventory_operation_cannot_bypass_rw(app, auth_client, settlement, move
     app.config["WTF_CSRF_ENABLED"] = True
     token = _token(auth_client)
     before = _snapshot(app, settlement)
-    response = auth_client.post(f"/inventory/{settlement.part_id}/operations", data={
-        "csrf_token": token, "operation_type": movement, "quantity": "1",
-        "document_number": "SEC-LEGACY", "comment": "Must not bypass RW",
-    })
+    response = auth_client.post(
+        f"/inventory/{settlement.part_id}/operations",
+        data={
+            "csrf_token": token,
+            "operation_type": movement,
+            "quantity": "1",
+            "document_number": "SEC-LEGACY",
+            "comment": "Must not bypass RW",
+        },
+    )
     assert response.status_code == 302
     _assert_unchanged(app, settlement, before)
 
@@ -80,10 +100,16 @@ def test_inventory_operation_cannot_bypass_rw(app, auth_client, settlement, move
 def test_inventory_correction_uses_shared_scoped_history(app, auth_client, settlement):
     app.config["WTF_CSRF_ENABLED"] = True
     token = _token(auth_client)
-    response = auth_client.post(f"/inventory/{settlement.part_id}/operations", data={
-        "csrf_token": token, "operation_type": "ADJUSTMENT", "quantity": "9",
-        "document_number": "SEC-INVENTORY", "comment": "Documented physical count",
-    })
+    response = auth_client.post(
+        f"/inventory/{settlement.part_id}/operations",
+        data={
+            "csrf_token": token,
+            "operation_type": "ADJUSTMENT",
+            "quantity": "9",
+            "document_number": "SEC-INVENTORY",
+            "comment": "Documented physical count",
+        },
+    )
     assert response.status_code == 302
     with app.app_context():
         assert db.session.get(CatalogPart, settlement.part_id).current_stock == 9
@@ -101,8 +127,14 @@ def test_card_edit_cannot_change_stock(app, auth_client, settlement, product_typ
     with app.app_context():
         model, product_id = _product(settlement, product_type)
         product = db.session.get(model, product_id)
-        payload = {"csrf_token": token, "code": product.code, "name": product.name,
-            "current_stock": "1", "purchase_price_net": "10", "sale_price_net": "20"}
+        payload = {
+            "csrf_token": token,
+            "code": product.code,
+            "name": product.name,
+            "current_stock": "1",
+            "purchase_price_net": "10",
+            "sale_price_net": "20",
+        }
         if product_type == "part":
             payload.update(category_id=str(product.category_id), vat_id=str(product.vat_id))
         else:
@@ -131,16 +163,32 @@ def test_inventory_correction_rejects_invalid_access(app, auth_client, settlemen
             setattr(product, f"{field}_id", getattr(settlement, f"other_{field}_id"))
         db.session.commit()
     before = _snapshot(app, settlement)
-    response = auth_client.post(f"/inventory/{settlement.part_id}/operations", data={
-        "csrf_token": token if field != "csrf" else "", "operation_type": "ADJUSTMENT",
-        "quantity": "1", "document_number": "SEC-DENY", "comment": "Denied adjustment",
-    })
-    assert response.status_code == (403 if field == "role" else 302)
+    response = auth_client.post(
+        f"/inventory/{settlement.part_id}/operations",
+        data={
+            "csrf_token": token if field != "csrf" else "",
+            "operation_type": "ADJUSTMENT",
+            "quantity": "1",
+            "document_number": "SEC-DENY",
+            "comment": "Denied adjustment",
+        },
+    )
+    assert response.status_code == (400 if field == "csrf" else 403 if field == "role" else 302)
     _assert_unchanged(app, settlement, before)
+
+
 STATE_MODELS = (
-    CatalogPart, CatalogMaterial, ServiceOrder, ServiceOrderItem,
-    ServiceOrderPartReservation, InventoryReservation, PartDemand,
-    CatalogStockMovement, StockIssue, StockIssueItem, AuditLog,
+    CatalogPart,
+    CatalogMaterial,
+    ServiceOrder,
+    ServiceOrderItem,
+    ServiceOrderPartReservation,
+    InventoryReservation,
+    PartDemand,
+    CatalogStockMovement,
+    StockIssue,
+    StockIssueItem,
+    AuditLog,
 )
 
 
@@ -157,7 +205,8 @@ def _state(data):
         model.__tablename__: tuple(
             tuple(row)
             for row in db.session.query(*model.__table__.columns)
-            .order_by(model.__table__.c.id).all()
+            .order_by(model.__table__.c.id)
+            .all()
         )
         for model in STATE_MODELS
     }
@@ -170,10 +219,13 @@ def _state(data):
         ),
         "holds": tuple(
             reserved_stock(
-                item_type=kind, item_id=product_id, company_id=data.company_id,
+                item_type=kind,
+                item_id=product_id,
+                company_id=data.company_id,
             )
             for kind, product_id in (
-                ("PART", data.part_id), ("MATERIAL", data.material_id),
+                ("PART", data.part_id),
+                ("MATERIAL", data.material_id),
             )
         ),
     }
@@ -218,7 +270,9 @@ def _readiness_url(data):
 
 def _line(part_id, **overrides):
     line = {
-        "part_id": part_id, "required": "3", "available": "10",
+        "part_id": part_id,
+        "required": "3",
+        "available": "10",
         "reserved": "0",
     }
     line.update(overrides)
@@ -258,7 +312,12 @@ def protected_state(app, settlement):
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("movement_type", BLOCKED_MOVEMENTS)
 def test_catalog_http_blocks_non_adjustment_movements(
-    app, auth_client, settlement, protected_state, product_type, movement_type,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    product_type,
+    movement_type,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     response = auth_client.post(
@@ -271,7 +330,11 @@ def test_catalog_http_blocks_non_adjustment_movements(
 
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 def test_catalog_http_requires_warehouse_role(
-    app, auth_client, settlement, protected_state, product_type,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    product_type,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     with app.app_context():
@@ -288,7 +351,12 @@ def test_catalog_http_requires_warehouse_role(
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("scope", ("company", "branch"))
 def test_catalog_http_rejects_foreign_product(
-    app, auth_client, settlement, protected_state, product_type, scope,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    product_type,
+    scope,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     with app.app_context():
@@ -306,7 +374,12 @@ def test_catalog_http_rejects_foreign_product(
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("csrf", ("missing", "bad"))
 def test_catalog_http_rejects_invalid_csrf(
-    app, auth_client, settlement, protected_state, product_type, csrf,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    product_type,
+    csrf,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     payload = _adjustment(_token(auth_client))
@@ -315,14 +388,19 @@ def test_catalog_http_rejects_invalid_csrf(
     else:
         payload["csrf_token"] = "invalid-session-signature"
     response = auth_client.post(_movement_url(settlement, product_type), data=payload)
-    assert response.status_code == 302
+    assert response.status_code == 400
     _assert_unchanged(app, settlement, protected_state)
 
 
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("field", ("reference_id", "note"))
 def test_catalog_http_adjustment_requires_document_and_reason(
-    app, auth_client, settlement, protected_state, product_type, field,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    product_type,
+    field,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     payload = _adjustment(_token(auth_client))
@@ -334,19 +412,24 @@ def test_catalog_http_adjustment_requires_document_and_reason(
 
 @pytest.mark.parametrize(
     "product_type,quantity",
-    (("part", "12"), ("part", "0"), ("material", "6.125"),
-     ("material", "0"), ("material", "5")),
+    (("part", "12"), ("part", "0"), ("material", "6.125"), ("material", "0"), ("material", "5")),
 )
 def test_catalog_http_adjustment_records_full_history(
-    app, auth_client, settlement, product_type, quantity,
+    app,
+    auth_client,
+    settlement,
+    product_type,
+    quantity,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     before = _snapshot(app, settlement)
     response = auth_client.post(
         _movement_url(settlement, product_type),
         data=_adjustment(
-            _token(auth_client), quantity=quantity,
-            reference_type="UNTRUSTED", reference_id="  SEC-COUNT-1  ",
+            _token(auth_client),
+            quantity=quantity,
+            reference_type="UNTRUSTED",
+            reference_id="  SEC-COUNT-1  ",
             note="  Verified physical count  ",
         ),
     )
@@ -381,7 +464,11 @@ def test_catalog_http_adjustment_records_full_history(
 
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 def test_catalog_http_cannot_correct_below_existing_holds(
-    app, auth_client, settlement, protected_state, product_type,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    product_type,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     response = auth_client.post(
@@ -395,7 +482,11 @@ def test_catalog_http_cannot_correct_below_existing_holds(
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("operation", ("create", "update"))
 def test_catalog_card_service_cannot_write_physical_stock(
-    app, settlement, protected_state, product_type, operation,
+    app,
+    settlement,
+    protected_state,
+    product_type,
+    operation,
 ):
     with app.app_context():
         service = CatalogService()
@@ -410,7 +501,8 @@ def test_catalog_card_service_cannot_write_physical_stock(
                 )
             else:
                 service.update_entity(
-                    repository, product_id,
+                    repository,
+                    product_id,
                     {"name": "Must not change", "current_stock": "1"},
                     **_scope(settlement),
                 )
@@ -419,7 +511,12 @@ def test_catalog_card_service_cannot_write_physical_stock(
 
 @pytest.mark.parametrize("csrf", ("missing", "bad"))
 def test_readiness_rejects_csrf_before_build(
-    app, auth_client, settlement, protected_state, monkeypatch, csrf,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    monkeypatch,
+    csrf,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     build = _mock_readiness(monkeypatch, [_line(settlement.part_id)])
@@ -433,7 +530,11 @@ def test_readiness_rejects_csrf_before_build(
 
 
 def test_readiness_requires_role_even_with_valid_csrf(
-    app, auth_client, settlement, protected_state, monkeypatch,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    monkeypatch,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     build = _mock_readiness(monkeypatch, [_line(settlement.part_id)])
@@ -441,7 +542,8 @@ def test_readiness_requires_role_even_with_valid_csrf(
         db.session.query(UserRole).filter_by(user_id=settlement.user_id).delete()
         db.session.commit()
     response = auth_client.post(
-        _readiness_url(settlement), data={"csrf_token": _token(auth_client)},
+        _readiness_url(settlement),
+        data={"csrf_token": _token(auth_client)},
     )
     assert response.status_code == 403
     build.assert_not_called()
@@ -450,17 +552,25 @@ def test_readiness_requires_role_even_with_valid_csrf(
 
 @pytest.mark.parametrize("scope", ("company", "branch"))
 def test_readiness_scopes_order_before_build(
-    app, auth_client, settlement, protected_state, monkeypatch, scope,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    monkeypatch,
+    scope,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     build = _mock_readiness(monkeypatch, [_line(settlement.part_id)])
     with app.app_context():
         _move_out_of_scope(
-            db.session.get(ServiceOrder, settlement.order_id), settlement, scope,
+            db.session.get(ServiceOrder, settlement.order_id),
+            settlement,
+            scope,
         )
     before = _snapshot(app, settlement)
     response = auth_client.post(
-        _readiness_url(settlement), data={"csrf_token": _token(auth_client)},
+        _readiness_url(settlement),
+        data={"csrf_token": _token(auth_client)},
     )
     assert response.status_code == 404
     build.assert_not_called()
@@ -469,17 +579,25 @@ def test_readiness_scopes_order_before_build(
 
 @pytest.mark.parametrize("scope", ("company", "branch"))
 def test_readiness_rechecks_product_scope_from_mocked_lines(
-    app, auth_client, settlement, protected_state, monkeypatch, scope,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    monkeypatch,
+    scope,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     build = _mock_readiness(monkeypatch, [_line(settlement.part_id)])
     with app.app_context():
         _move_out_of_scope(
-            db.session.get(CatalogPart, settlement.part_id), settlement, scope,
+            db.session.get(CatalogPart, settlement.part_id),
+            settlement,
+            scope,
         )
     before = _snapshot(app, settlement)
     response = auth_client.post(
-        _readiness_url(settlement), data={"csrf_token": _token(auth_client)},
+        _readiness_url(settlement),
+        data={"csrf_token": _token(auth_client)},
     )
     assert response.status_code == 400
     assert response.get_json()["ok"] is False
@@ -488,7 +606,10 @@ def test_readiness_rechecks_product_scope_from_mocked_lines(
 
 
 def test_readiness_reserves_through_catalog_without_changing_physical_stock(
-    app, auth_client, settlement, monkeypatch,
+    app,
+    auth_client,
+    settlement,
+    monkeypatch,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     build = _mock_readiness(monkeypatch, [_line(settlement.part_id)])
@@ -502,16 +623,22 @@ def test_readiness_reserves_through_catalog_without_changing_physical_stock(
     monkeypatch.setattr(CatalogService, "reserve_part_for_order", reserve)
     before = _snapshot(app, settlement)
     response = auth_client.post(
-        _readiness_url(settlement), data={"csrf_token": _token(auth_client)},
+        _readiness_url(settlement),
+        data={"csrf_token": _token(auth_client)},
     )
     assert response.status_code == 200
     assert response.get_json()["ok"] is True
     assert response.get_json()["reserved_count"] == 1
-    assert calls == [{
-        "order_id": settlement.order_id, "part_id": settlement.part_id,
-        "quantity": Decimal("3"), "user_id": settlement.user_id,
-        **_scope(settlement), "commit": False,
-    }]
+    assert calls == [
+        {
+            "order_id": settlement.order_id,
+            "part_id": settlement.part_id,
+            "quantity": Decimal("3"),
+            "user_id": settlement.user_id,
+            **_scope(settlement),
+            "commit": False,
+        }
+    ]
     assert build.call_count == 2
     for call in build.call_args_list:
         assert call.kwargs == {"order_id": settlement.order_id, **_scope(settlement)}
@@ -536,7 +663,8 @@ def test_readiness_reserves_through_catalog_without_changing_physical_stock(
         assert movement.reference_id == str(settlement.order_id)
         for table, rows in before["rows"].items():
             if table not in {
-                ServiceOrderPartReservation.__tablename__, CatalogStockMovement.__tablename__,
+                ServiceOrderPartReservation.__tablename__,
+                CatalogStockMovement.__tablename__,
             }:
                 assert after["rows"][table] == rows
         assert after["counts"][ServiceOrderPartReservation.__tablename__] == 1
@@ -547,7 +675,12 @@ def test_readiness_reserves_through_catalog_without_changing_physical_stock(
 
 @pytest.mark.parametrize("invalid", ("missing", "company", "branch"))
 def test_readiness_rolls_back_first_valid_line_when_next_part_is_invalid(
-    app, auth_client, settlement, protected_state, monkeypatch, invalid,
+    app,
+    auth_client,
+    settlement,
+    protected_state,
+    monkeypatch,
+    invalid,
 ):
     app.config["WTF_CSRF_ENABLED"] = True
     with app.app_context():
@@ -557,10 +690,14 @@ def test_readiness_rolls_back_first_valid_line_when_next_part_is_invalid(
         else:
             source = db.session.get(CatalogPart, settlement.part_id)
             foreign = CatalogPart(
-                code="SEC-FOREIGN", name="Foreign readiness product",
-                category_id=source.category_id, vat_id=source.vat_id,
-                current_stock=10, purchase_price_net=Decimal("10"),
-                sale_price_net=Decimal("20"), company_id=settlement.company_id,
+                code="SEC-FOREIGN",
+                name="Foreign readiness product",
+                category_id=source.category_id,
+                vat_id=source.vat_id,
+                current_stock=10,
+                purchase_price_net=Decimal("10"),
+                sale_price_net=Decimal("20"),
+                company_id=settlement.company_id,
                 branch_id=settlement.branch_id,
             )
             db.session.add(foreign)
@@ -569,7 +706,8 @@ def test_readiness_rolls_back_first_valid_line_when_next_part_is_invalid(
             _move_out_of_scope(foreign, settlement, invalid)
     before = _snapshot(app, settlement)
     build = _mock_readiness(
-        monkeypatch, [_line(settlement.part_id), _line(invalid_id)],
+        monkeypatch,
+        [_line(settlement.part_id), _line(invalid_id)],
     )
     original = CatalogService.reserve_part_for_order
     calls = []
@@ -580,17 +718,25 @@ def test_readiness_rolls_back_first_valid_line_when_next_part_is_invalid(
         if len(calls) == 2:
             # Prove the first line really wrote, rather than failing early.
             assert reserved_stock(
-                item_type="PART", item_id=settlement.part_id,
+                item_type="PART",
+                item_id=settlement.part_id,
                 company_id=settlement.company_id,
             ) == Decimal("5")
-            assert db.session.query(CatalogStockMovement).filter_by(
-                movement_type="RESERVATION", part_id=settlement.part_id,
-            ).count() == 1
+            assert (
+                db.session.query(CatalogStockMovement)
+                .filter_by(
+                    movement_type="RESERVATION",
+                    part_id=settlement.part_id,
+                )
+                .count()
+                == 1
+            )
         return original(service, **kwargs)
 
     monkeypatch.setattr(CatalogService, "reserve_part_for_order", reserve)
     response = auth_client.post(
-        _readiness_url(settlement), data={"csrf_token": _token(auth_client)},
+        _readiness_url(settlement),
+        data={"csrf_token": _token(auth_client)},
     )
     assert response.status_code == 400
     assert response.get_json()["ok"] is False
@@ -602,18 +748,27 @@ def test_readiness_rolls_back_first_valid_line_when_next_part_is_invalid(
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("movement_type", BLOCKED_MOVEMENTS)
 def test_catalog_service_blocks_non_adjustment_without_mutation(
-    app, settlement, protected_state, product_type, movement_type,
+    app,
+    settlement,
+    protected_state,
+    product_type,
+    movement_type,
 ):
     with app.app_context():
         _, product_id = _product(settlement, product_type)
         actor = db.session.get(User, settlement.user_id)
         with pytest.raises(CatalogValidationError, match="wyłącznie"):
             CatalogService().add_stock_movement(
-                entity_type=product_type, entity_id=product_id,
-                movement_type=movement_type, quantity=Decimal("1"),
-                reference_type="ADJUSTMENT", reference_id="SEC-DIRECT",
-                note="Must not bypass stock documents", user_id=settlement.user_id,
-                **_scope(settlement), actor=actor,
+                entity_type=product_type,
+                entity_id=product_id,
+                movement_type=movement_type,
+                quantity=Decimal("1"),
+                reference_type="ADJUSTMENT",
+                reference_id="SEC-DIRECT",
+                note="Must not bypass stock documents",
+                user_id=settlement.user_id,
+                **_scope(settlement),
+                actor=actor,
             )
         assert _state(settlement) == protected_state
 
@@ -621,12 +776,17 @@ def test_catalog_service_blocks_non_adjustment_without_mutation(
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("actor_kind", ("missing", "no-role", "company", "branch"))
 def test_catalog_service_adjustment_requires_authorized_scoped_actor(
-    app, settlement, protected_state, product_type, actor_kind,
+    app,
+    settlement,
+    protected_state,
+    product_type,
+    actor_kind,
 ):
     with app.app_context():
         _, product_id = _product(settlement, product_type)
         actor = SimpleNamespace(
-            id=settlement.user_id, company_id=settlement.company_id,
+            id=settlement.user_id,
+            company_id=settlement.company_id,
             branch_id=settlement.branch_id,
             roles=[SimpleNamespace(name="Magazynier")],
         )
@@ -640,11 +800,16 @@ def test_catalog_service_adjustment_requires_authorized_scoped_actor(
             actor.branch_id = settlement.other_branch_id
         with pytest.raises(CatalogValidationError):
             CatalogService().add_stock_movement(
-                entity_type=product_type, entity_id=product_id,
-                movement_type="ADJUSTMENT", quantity=Decimal("8"),
-                reference_type="ADJUSTMENT", reference_id="SEC-ACTOR",
-                note="Denied correction", user_id=settlement.user_id,
-                **_scope(settlement), actor=actor,
+                entity_type=product_type,
+                entity_id=product_id,
+                movement_type="ADJUSTMENT",
+                quantity=Decimal("8"),
+                reference_type="ADJUSTMENT",
+                reference_id="SEC-ACTOR",
+                note="Denied correction",
+                user_id=settlement.user_id,
+                **_scope(settlement),
+                actor=actor,
             )
         assert _state(settlement) == protected_state
 
@@ -652,18 +817,24 @@ def test_catalog_service_adjustment_requires_authorized_scoped_actor(
 @pytest.mark.parametrize("product_type", PRODUCT_TYPES)
 @pytest.mark.parametrize("movement_type", BLOCKED_MOVEMENTS)
 def test_stock_repository_rejects_non_adjustment_without_mutation(
-    app, settlement, protected_state, product_type, movement_type,
+    app,
+    settlement,
+    protected_state,
+    product_type,
+    movement_type,
 ):
     with app.app_context():
         model, product_id = _product(settlement, product_type)
         repository = StockRepository()
         update = (
-            repository.update_part_stock if product_type == "part"
+            repository.update_part_stock
+            if product_type == "part"
             else repository.update_material_stock
         )
         with pytest.raises(CatalogValidationError, match="korekty"):
             update(
-                db.session.get(model, product_id), quantity=Decimal("1"),
+                db.session.get(model, product_id),
+                quantity=Decimal("1"),
                 movement_type=movement_type,
             )
         # No caller rollback: the repository guard itself must precede writes.
@@ -672,7 +843,9 @@ def test_stock_repository_rejects_non_adjustment_without_mutation(
 
 @pytest.mark.parametrize("item_type", ("PART", "MATERIAL"))
 def test_order_helpers_reserve_release_and_settle_only_through_posted_rw(
-    app, settlement, item_type,
+    app,
+    settlement,
+    item_type,
 ):
     with app.app_context():
         model, product_id = _product(settlement, item_type.lower())
@@ -680,7 +853,9 @@ def test_order_helpers_reserve_release_and_settle_only_through_posted_rw(
         item = _add(settlement, "4", item_type=item_type)
         assert Decimal(db.session.get(model, product_id).current_stock) == stock
         assert reserved_stock(
-            item_type=item_type, item_id=product_id, company_id=settlement.company_id,
+            item_type=item_type,
+            item_id=product_id,
+            company_id=settlement.company_id,
         ) == Decimal("4")
         assert db.session.query(ServiceOrderItem).count() == 1
         assert db.session.query(CatalogStockMovement).count() == 0
@@ -697,7 +872,9 @@ def test_order_helpers_reserve_release_and_settle_only_through_posted_rw(
         assert release.quantity == Decimal("1")
         assert release.stock_before == release.stock_after == stock
         assert reserved_stock(
-            item_type=item_type, item_id=product_id, company_id=settlement.company_id,
+            item_type=item_type,
+            item_id=product_id,
+            company_id=settlement.company_id,
         ) == Decimal("3")
 
         issue = _use(settlement, item, "2")
@@ -721,9 +898,14 @@ def test_order_helpers_reserve_release_and_settle_only_through_posted_rw(
         assert item.used_quantity == Decimal("2")
         assert item.reserved_quantity == 0
         assert item.returned_quantity == Decimal("2")
-        assert reserved_stock(
-            item_type=item_type, item_id=product_id, company_id=settlement.company_id,
-        ) == 0
+        assert (
+            reserved_stock(
+                item_type=item_type,
+                item_id=product_id,
+                company_id=settlement.company_id,
+            )
+            == 0
+        )
         movement = db.session.query(CatalogStockMovement).filter_by(movement_type="ISSUE").one()
         assert movement.quantity == Decimal("2")
         assert movement.stock_before == stock and movement.stock_after == stock - 2
@@ -740,7 +922,10 @@ def test_order_helpers_reserve_release_and_settle_only_through_posted_rw(
         if item_type == "PART":
             holds = db.session.query(ServiceOrderPartReservation).all()
             assert holds
-            assert all(not hold.is_active and hold.status == "RELEASED" and hold.quantity == 0 for hold in holds)
+            assert all(
+                not hold.is_active and hold.status == "RELEASED" and hold.quantity == 0
+                for hold in holds
+            )
 
         posted_state = _state(settlement)
         _post(settlement, issue)

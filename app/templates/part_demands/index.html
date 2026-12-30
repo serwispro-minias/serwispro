@@ -58,6 +58,7 @@
                                 <th>Wymagane</th>
                                 <th>Zarezerwowane</th>
                                 <th>Brakujące</th>
+                                <th>Stan / wolne do rezerwacji</th>
                                 <th>Planowany termin</th>
                                 <th class="text-end">Akcje</th>
                             </tr>
@@ -77,6 +78,9 @@
                                 <td>{{ demand.requested_quantity }}</td>
                                 <td>{{ demand.reserved_quantity }}</td>
                                 <td>{{ demand.missing_quantity }}</td>
+                                {% set coverage = coverage_by_demand[demand.id] %}
+                                <td>{% if coverage.ambiguous %}Wymaga uzgodnienia{% else %}{{
+                                    demand.inventory_item.current_stock }} / {{ coverage.available }}{% endif %}</td>
                                 <td>{{ demand.expected_date or '-' }}</td>
                                 <td class="text-end">
                                     <a class="btn btn-sm btn-outline-primary"
@@ -85,7 +89,7 @@
                             </tr>
                             {% else %}
                             <tr>
-                                <td colspan="11" class="text-center text-muted py-4">Brak zapotrzebowań dla wybranych
+                                <td colspan="12" class="text-center text-muted py-4">Brak zapotrzebowań dla wybranych
                                     filtrów.</td>
                             </tr>
                             {% endfor %}

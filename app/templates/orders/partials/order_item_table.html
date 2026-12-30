@@ -47,6 +47,11 @@
                 <td>{{ item.total_vat }} PLN</td>
                 <td>{{ item.total_gross }} PLN</td>
                 <td>
+                    {% if item.item_type == 'PART' %}
+                    <a class="btn btn-sm btn-outline-primary mb-1"
+                        href="{{ url_for('part_demands.create', order_id=item.service_order_id, service_order_item_id=item.id) }}">Zapotrzebowanie
+                        dla pozycji</a>
+                    {% endif %}
                     {% if item.item_type != 'SERVICE' %}
                     <form method="post"
                         action="{{ url_for('orders.use_order_item', order_id=item.service_order_id, item_id=item.id) }}"

@@ -28,10 +28,13 @@ class FakeElement {
     removeAttribute(name) { delete this.attrs[name]; }
     closest(selector) {
         if (selector.includes('[data-live-search-url]') && this.hasAttribute('data-live-search-url')) return this;
+        if (selector.includes('[data-keyboard-listbox-input]') && this.hasAttribute('data-keyboard-listbox-input')) return this;
         if (selector.includes('[data-print-intake-action]') && this.hasAttribute('data-print-intake-action')) return this;
         return null;
     }
     contains(element) { return this === element || this.children.includes(element); }
+    getClientRects() { return [1]; }
+    scrollIntoView() { }
     addEventListener(name, callback) {
         const handlers = this.listeners.get(name) || [];
         handlers.push(callback);
@@ -55,7 +58,7 @@ class FakeCustomEvent {
     constructor(type, options = {}) { this.type = type; this.detail = options.detail; this.bubbles = options.bubbles; }
 }
 
-function setup({ responsePayload, dependentValue = null, withPrintPrompt = false, photosPending = false } = {}) {
+function setup({ responsePayload, dependentValue = null, dependencyInputs = null, withPrintPrompt = false, photosPending = false } = {}) {
     const documentListeners = new Map();
     const input = new FakeElement({
         tagName: 'input',
@@ -76,6 +79,7 @@ function setup({ responsePayload, dependentValue = null, withPrintPrompt = false
     const results = new FakeElement({ attrs: { class: 'list-group contextual-search-list d-none' } });
     const dependent = dependentValue === null ? null : new FakeElement({ value: String(dependentValue) });
     const nodes = { suggestions: results, customer_id: dependent };
+    for (const [id, value] of Object.entries(dependencyInputs || {})) nodes[id] = new FakeElement({ value: String(value) });
     let prompt = null;
     let modalStats = { show: 0, hide: 0 };
     if (withPrintPrompt) {
@@ -166,6 +170,41 @@ test('dependent device autocomplete sends the customer id and displays an empty 
     assert.equal(requestUrl.searchParams.get('customer_id'), '17');
     assert.equal(results.classList.contains('d-none'), false);
     assert.equal(results.children[0].textContent, 'Brak wyników.');
+});
+
+test('contextual search sends several selected hidden ids', async () => {
+    const { input, requestedUrls, emitInput } = setup({
+        responsePayload: { items: [] },
+        dependencyInputs: { order_id: 17, product_id: 42 },
+    });
+    input.dataset.searchParamInputs = JSON.stringify({ order_id: 'order_id', product_id: 'product_id' });
+    await emitInput('Rolka');
+    const url = new URL(requestedUrls[0]);
+    assert.equal(url.searchParams.get('order_id'), '17');
+    assert.equal(url.searchParams.get('product_id'), '42');
+});
+
+test('contextual result supports keyboard selection and Escape only closes suggestions', async () => {
+    const { input, results, emitInput, documentListeners } = setup({
+        responsePayload: { items: [{ id: 8, code: 'P-8', name: 'Rolka' }] },
+    });
+    let chosen = null;
+    input.addEventListener('live-search:select', event => { chosen = event.detail; });
+    await emitInput('Rolka');
+    const key = (name) => {
+        let prevented = false;
+        const event = { target: input, key: name, preventDefault() { prevented = true; } };
+        for (const handler of documentListeners.get('keydown') || []) handler(event);
+        return prevented;
+    };
+    assert.equal(key('ArrowDown'), true);
+    assert.equal(results.children[0].getAttribute('aria-selected'), 'true');
+    assert.equal(key('Enter'), true);
+    assert.equal(chosen.id, 8);
+    await emitInput('Rolka');
+    assert.equal(key('Escape'), true);
+    assert.equal(input.getAttribute('aria-expanded'), 'false');
+    assert.equal(results.classList.contains('d-none'), true);
 });
 
 test('print without photos closes once, then opens the intake PDF without photo opt-in', () => {

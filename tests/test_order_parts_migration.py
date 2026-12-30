@@ -19,17 +19,26 @@ def migration_db(monkeypatch):
     references = [
         sa.Table(name, metadata, sa.Column("id", sa.Integer(), primary_key=True))
         for name in (
-            "stock_issues", "inventory_items", "part_demands",
-            "service_order_part_reservations", "catalog_materials", "service_order_items",
+            "stock_issues",
+            "inventory_items",
+            "part_demands",
+            "service_order_part_reservations",
+            "catalog_materials",
+            "service_order_items",
         )
     ]
     old_items = sa.Table(
-        "stock_issue_items", metadata,
+        "stock_issue_items",
+        metadata,
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("stock_issue_id", sa.Integer(), sa.ForeignKey("stock_issues.id"), nullable=False),
-        sa.Column("inventory_item_id", sa.Integer(), sa.ForeignKey("inventory_items.id"), nullable=False),
+        sa.Column(
+            "inventory_item_id", sa.Integer(), sa.ForeignKey("inventory_items.id"), nullable=False
+        ),
         sa.Column("part_demand_id", sa.Integer(), sa.ForeignKey("part_demands.id")),
-        sa.Column("reservation_id", sa.Integer(), sa.ForeignKey("service_order_part_reservations.id")),
+        sa.Column(
+            "reservation_id", sa.Integer(), sa.ForeignKey("service_order_part_reservations.id")
+        ),
         sa.Column("quantity_issued", sa.Integer(), nullable=False),
         sa.Column("uuid", sa.String(36), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
@@ -43,11 +52,21 @@ def migration_db(monkeypatch):
     )
     now = datetime(2026, 10, 25, 12, 0)
     legacy = dict(
-        id=1, stock_issue_id=1, inventory_item_id=1, part_demand_id=1,
-        reservation_id=1, quantity_issued=3,
+        id=1,
+        stock_issue_id=1,
+        inventory_item_id=1,
+        part_demand_id=1,
+        reservation_id=1,
+        quantity_issued=3,
         uuid="00000000-0000-0000-0000-000000000001",
-        created_at=now, updated_at=now, created_by=7, updated_by=8,
-        deleted_at=None, deleted_by=None, is_active=True, version=4,
+        created_at=now,
+        updated_at=now,
+        created_by=7,
+        updated_by=8,
+        deleted_at=None,
+        deleted_by=None,
+        is_active=True,
+        version=4,
     )
     try:
         with engine.connect() as connection:
@@ -74,12 +93,15 @@ def _insert_linked(connection, legacy, *, material_id, service_order_item_id):
     items = _items(connection)
     payload = dict(legacy)
     payload.update(
-        id=2, uuid="00000000-0000-0000-0000-000000000002",
+        id=2,
+        uuid="00000000-0000-0000-0000-000000000002",
         inventory_item_id=None if material_id else 1,
-        material_id=material_id, service_order_item_id=service_order_item_id,
+        material_id=material_id,
+        service_order_item_id=service_order_item_id,
         settlement_version=9,
         quantity_issued=Decimal("1.125") if material_id else Decimal("2.000"),
-        part_demand_id=None, reservation_id=None,
+        part_demand_id=None,
+        reservation_id=None,
     )
     connection.execute(items.insert().values(**payload))
     return payload
@@ -89,7 +111,9 @@ def test_upgrade_preserves_integer_row_and_accepts_fractional_linked_material(mi
     migration, connection, legacy = migration_db
     assert migration.revision == "8b3d0e5f2c91"
     assert migration.down_revision == "7a2c9f4e1b80"
-    old_columns = {column["name"]: column for column in sa.inspect(connection).get_columns("stock_issue_items")}
+    old_columns = {
+        column["name"]: column for column in sa.inspect(connection).get_columns("stock_issue_items")
+    }
     assert isinstance(old_columns["quantity_issued"]["type"], sa.Integer)
     assert old_columns["inventory_item_id"]["nullable"] is False
 
@@ -118,7 +142,10 @@ def test_upgrade_preserves_integer_row_and_accepts_fractional_linked_material(mi
     preserved = connection.execute(sa.select(items).where(items.c.id == 1)).mappings().one()
     assert {name: preserved[name] for name in legacy} == legacy
     assert preserved["quantity_issued"] == Decimal("3.000")
-    assert all(preserved[name] is None for name in ("material_id", "service_order_item_id", "settlement_version"))
+    assert all(
+        preserved[name] is None
+        for name in ("material_id", "service_order_item_id", "settlement_version")
+    )
 
     payload = _insert_linked(connection, legacy, material_id=1, service_order_item_id=1)
     linked = connection.execute(sa.select(items).where(items.c.id == 2)).mappings().one()
@@ -133,7 +160,9 @@ def test_downgrade_restores_old_schema_when_only_legacy_integer_data_exists(migr
     migration.upgrade()
     migration.downgrade()
 
-    columns = {column["name"]: column for column in sa.inspect(connection).get_columns("stock_issue_items")}
+    columns = {
+        column["name"]: column for column in sa.inspect(connection).get_columns("stock_issue_items")
+    }
     assert set(columns) == set(legacy)
     assert columns["inventory_item_id"]["nullable"] is False
     assert columns["quantity_issued"]["nullable"] is False
@@ -143,16 +172,21 @@ def test_downgrade_restores_old_schema_when_only_legacy_integer_data_exists(migr
 
 
 @pytest.mark.parametrize(
-    "material_id,service_order_item_id", [(1, None), (None, 1), (1, 1)],
+    "material_id,service_order_item_id",
+    [(1, None), (None, 1), (1, 1)],
     ids=["material-only", "order-item-only", "material-and-order-item"],
 )
 def test_downgrade_refuses_linked_data_without_changing_schema_or_rows(
-    migration_db, material_id, service_order_item_id,
+    migration_db,
+    material_id,
+    service_order_item_id,
 ):
     migration, connection, legacy = migration_db
     migration.upgrade()
     _insert_linked(
-        connection, legacy, material_id=material_id,
+        connection,
+        legacy,
+        material_id=material_id,
         service_order_item_id=service_order_item_id,
     )
     items = _items(connection)
@@ -168,14 +202,19 @@ def test_downgrade_refuses_linked_data_without_changing_schema_or_rows(
         (c["name"], str(c["type"]), c["nullable"]) for c in before_columns
     ]
     assert sa.inspect(connection).get_foreign_keys("stock_issue_items") == before_fks
-    assert connection.execute(sa.select(_items(connection)).order_by(sa.column("id"))).mappings().all() == before_rows
+    assert (
+        connection.execute(sa.select(_items(connection)).order_by(sa.column("id"))).mappings().all()
+        == before_rows
+    )
     assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
 
 
 @pytest.mark.parametrize("quantity", [1000000000, -1000000000, 2147483647])
 def test_upgrade_refuses_decimal_overflow_before_ddl(migration_db, quantity):
     migration, connection, _ = migration_db
-    connection.execute(sa.text("UPDATE stock_issue_items SET quantity_issued=:qty"), {"qty": quantity})
+    connection.execute(
+        sa.text("UPDATE stock_issue_items SET quantity_issued=:qty"), {"qty": quantity}
+    )
     with pytest.raises(RuntimeError, match="DECIMAL"):
         migration.upgrade()
     columns = {col["name"] for col in sa.inspect(connection).get_columns("stock_issue_items")}
@@ -183,11 +222,14 @@ def test_upgrade_refuses_decimal_overflow_before_ddl(migration_db, quantity):
     assert connection.scalar(sa.text("SELECT quantity_issued FROM stock_issue_items")) == quantity
 
 
-@pytest.mark.parametrize("field,value", [
-    ("quantity_issued", Decimal("1.125")),
-    ("inventory_item_id", None),
-    ("settlement_version", 3),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("quantity_issued", Decimal("1.125")),
+        ("inventory_item_id", None),
+        ("settlement_version", 3),
+    ],
+)
 def test_downgrade_refuses_other_lossy_data_before_ddl(migration_db, field, value):
     migration, connection, _ = migration_db
     migration.upgrade()
@@ -196,7 +238,9 @@ def test_downgrade_refuses_other_lossy_data_before_ddl(migration_db, field, valu
     before = dict(connection.execute(sa.select(items)).mappings().one())
     with pytest.raises(RuntimeError, match="Nie można"):
         migration.downgrade()
-    assert "settlement_version" in {col["name"] for col in sa.inspect(connection).get_columns("stock_issue_items")}
+    assert "settlement_version" in {
+        col["name"] for col in sa.inspect(connection).get_columns("stock_issue_items")
+    }
     assert dict(connection.execute(sa.select(_items(connection))).mappings().one()) == before
 
 
@@ -205,13 +249,17 @@ def test_upgrade_refuses_partial_schema_without_further_changes(migration_db):
     connection.exec_driver_sql("ALTER TABLE stock_issue_items ADD COLUMN material_id INTEGER NULL")
     with pytest.raises(RuntimeError, match="częściowo"):
         migration.upgrade()
-    assert "service_order_item_id" not in {c["name"] for c in sa.inspect(connection).get_columns("stock_issue_items")}
+    assert "service_order_item_id" not in {
+        c["name"] for c in sa.inspect(connection).get_columns("stock_issue_items")
+    }
 
 
 @pytest.mark.parametrize("quantity", [-999999999, 999999999])
 def test_upgrade_accepts_representable_integer_boundaries(migration_db, quantity):
     migration, connection, _ = migration_db
-    connection.execute(sa.text("UPDATE stock_issue_items SET quantity_issued=:qty"), {"qty": quantity})
+    connection.execute(
+        sa.text("UPDATE stock_issue_items SET quantity_issued=:qty"), {"qty": quantity}
+    )
     migration.upgrade()
     assert connection.scalar(sa.select(_items(connection).c.quantity_issued)) == Decimal(quantity)
 
@@ -221,7 +269,9 @@ def test_mysql_upgrade_sql_is_preview_only_and_has_no_data_mutation(monkeypatch)
 
     migration = import_module("migrations.versions.8b3d0e5f2c91_order_item_rw_settlement")
     output = StringIO()
-    context = MigrationContext.configure(dialect_name="mysql", opts={"as_sql": True, "output_buffer": output})
+    context = MigrationContext.configure(
+        dialect_name="mysql", opts={"as_sql": True, "output_buffer": output}
+    )
     monkeypatch.setattr(migration, "op", Operations(context))
     migration.upgrade()
     sql = output.getvalue()
@@ -242,5 +292,7 @@ def test_revision_is_single_next_step_after_database_revision():
     from alembic.script import ScriptDirectory
 
     scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrations"))
-    assert scripts.get_heads() == ["8b3d0e5f2c91"]
+    assert scripts.get_heads() == ["a2c3d4e5f6b7"]
+    assert scripts.get_revision("a2c3d4e5f6b7").down_revision == "91c2d4e7f6a8"
+    assert scripts.get_revision("91c2d4e7f6a8").down_revision == "8b3d0e5f2c91"
     assert scripts.get_revision("8b3d0e5f2c91").down_revision == "7a2c9f4e1b80"

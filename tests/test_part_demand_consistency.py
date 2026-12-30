@@ -8,6 +8,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.dialects.mysql import dialect as mysql_dialect
 
 from app.extensions import db
 from app.models.audit_log import AuditLog
@@ -22,9 +23,11 @@ from app.models.service_order_part_reservation import ServiceOrderPartReservatio
 from app.models.stock_issue import StockIssue
 from app.models.stock_issue_item import StockIssueItem
 from app.orders.item_service import ServiceOrderItemValidationError
+from app.part_demands import consistency
 from app.part_demands.exceptions import PartDemandValidationError
 from app.part_demands.service import PartDemandService
 from app.stock_issues.exceptions import StockIssueValidationError
+from app.stock_issues.service import StockIssueService
 from tests.test_order_parts_settlement import (
     _add,
     _post,
@@ -108,6 +111,44 @@ def _other_part(data):
     db.session.add(part)
     db.session.commit()
     return part
+
+
+def _position(data, *, reserved="0", used="0", suffix="extra"):
+    row = ServiceOrderItem(
+        service_order_id=data.order_id,
+        item_type="PART",
+        item_id=data.part_id,
+        quantity=Decimal("5"),
+        reserved_quantity=Decimal(reserved),
+        used_quantity=Decimal(used),
+        returned_quantity=Decimal("0"),
+        unit_price_net=Decimal("10"),
+        discount_percent=Decimal("0"),
+        vat_rate=Decimal("23"),
+        total_net=Decimal("50"),
+        notes=suffix,
+        **_scope(data),
+    )
+    db.session.add(row)
+    db.session.flush()
+    return row
+
+
+def _hold(data, *, order_id=None, quantity="1"):
+    order_id = order_id or data.order_id
+    order = db.session.get(ServiceOrder, order_id)
+    assert order is not None
+    row = ServiceOrderPartReservation(
+        service_order_id=order_id,
+        part_id=data.part_id,
+        quantity=Decimal(quantity),
+        status="RESERVED",
+        company_id=data.company_id,
+        branch_id=order.branch_id,
+    )
+    db.session.add(row)
+    db.session.flush()
+    return row
 
 
 def test_item_quantity_alone_is_not_reservation_evidence(app, settlement):
@@ -223,14 +264,22 @@ def test_manual_reserved_amount_requires_an_actual_hold(app, settlement, invent_
             db.session.commit()
         before = _snapshot()
 
-        with pytest.raises(PartDemandValidationError):
-            _create_demand(
-                settlement, item,
-                reserved_quantity="0" if invent_item_reservation else "5",
-            )
+        if invent_item_reservation:
+            with pytest.raises(PartDemandValidationError):
+                _create_demand(
+                    settlement, item,
+                    reserved_quantity="0" if invent_item_reservation else "5",
+                )
+        else:
+            demand = _create_demand(settlement, item, reserved_quantity="5")
+            assert demand.reserved_quantity == Decimal("0")
+            assert demand.missing_quantity == Decimal("5")
 
-        assert _snapshot() == before
-        assert db.session.query(ServiceOrderPartReservation).count() == 0
+        if invent_item_reservation:
+            assert _snapshot() == before
+            assert db.session.query(ServiceOrderPartReservation).count() == 0
+        else:
+            assert db.session.query(ServiceOrderPartReservation).count() == 0
 
 
 def test_create_rejects_multiple_active_demands_for_one_allocation(app, settlement):
@@ -247,30 +296,33 @@ def test_create_rejects_multiple_active_demands_for_one_allocation(app, settleme
         assert db.session.query(PartDemand).count() == 1
 
 
-@pytest.mark.parametrize("kind", ["legacy", "multiple-canonical"])
-def test_create_rejects_ambiguous_hold_records(app, settlement, kind):
+def test_create_accepts_matching_legacy_reservation_mirror(app, settlement):
     with app.app_context():
         item = _add(settlement)
-        if kind == "legacy":
-            row = InventoryReservation(**{
-                "service_order_id": settlement.order_id,
-                "inventory_item_id": settlement.part_id, "quantity": Decimal("5"),
-                "status": "RESERVED", "reserved_by": settlement.user_id,
-                **_scope(settlement),
-            })
-        else:
-            # Equal rows must not be silently collapsed using MAX(quantity).
-            row = ServiceOrderPartReservation(**{
-                "service_order_id": settlement.order_id, "part_id": settlement.part_id,
-                "quantity": Decimal("5"), "status": "RESERVED", **_scope(settlement),
-            })
+        row = InventoryReservation(**{
+            "service_order_id": settlement.order_id,
+            "inventory_item_id": settlement.part_id, "quantity": Decimal("5"),
+            "status": "RESERVED", "reserved_by": settlement.user_id,
+            **_scope(settlement),
+        })
         db.session.add(row)
         db.session.commit()
+        demand = _create_demand(settlement, item, reserved_quantity="5")
+        assert demand.reserved_quantity == Decimal("5")
+        assert demand.missing_quantity == Decimal("0")
+
+
+def test_create_rejects_canonical_reservation_total_mismatch(app, settlement):
+    with app.app_context():
+        item = _add(settlement)
+        db.session.add(ServiceOrderPartReservation(**{
+            "service_order_id": settlement.order_id, "part_id": settlement.part_id,
+            "quantity": Decimal("5"), "status": "RESERVED", **_scope(settlement),
+        }))
+        db.session.commit()
         before = _snapshot()
-
-        with pytest.raises(PartDemandValidationError, match="alokacja rezerwacji"):
+        with pytest.raises(PartDemandValidationError, match="potwierdzenia"):
             _create_demand(settlement, item, reserved_quantity="5")
-
         assert _snapshot() == before
 
 
@@ -352,6 +404,73 @@ def test_release_five_reopens_delivered_demand_with_missing_five(app, settlement
         assert hold.quantity == 0 and not hold.is_active and hold.status == "RELEASED"
         assert _part(settlement).current_stock == 10
         assert db.session.query(CatalogStockMovement).one().movement_type == "RELEASE"
+
+
+def test_adding_stock_to_existing_item_synchronizes_linked_demand(app, settlement):
+    with app.app_context():
+        item = _add(settlement, "5")
+        demand = _create_demand(settlement, item, requested_quantity="8")
+        assert demand.reserved_quantity == Decimal("5")
+        assert demand.missing_quantity == Decimal("3")
+
+        updated_item = _add(settlement, "1")
+        db.session.expire_all()
+
+        assert updated_item.id == item.id
+        assert updated_item.reserved_quantity == Decimal("6")
+        assert demand.reserved_quantity == Decimal("6")
+        assert demand.missing_quantity == Decimal("2")
+        holds = db.session.query(ServiceOrderPartReservation).filter_by(
+            service_order_id=settlement.order_id, part_id=settlement.part_id,
+            status="RESERVED", is_active=True,
+        ).all()
+        assert len(holds) == 2
+        assert sum((Decimal(row.quantity) for row in holds), Decimal("0")) == Decimal("6")
+
+
+def test_add_item_sync_failure_rolls_back_item_hold_and_demand(app, settlement, monkeypatch):
+    from app.part_demands import consistency
+
+    with app.app_context():
+        item = _add(settlement, "5")
+        _create_demand(settlement, item, requested_quantity="8")
+        before = _snapshot()
+
+        def fail_sync(_demand, _actor_id):
+            raise PartDemandValidationError("injected synchronization failure")
+
+        monkeypatch.setattr(consistency, "synchronize", fail_sync)
+        with pytest.raises(ServiceOrderItemValidationError, match="injected synchronization failure"):
+            _add(settlement, "1")
+
+        assert _snapshot() == before
+
+
+def test_releasing_one_item_does_not_sync_demand_for_another_same_product_item(app, settlement):
+    with app.app_context():
+        first_item = _position(settlement, reserved="5", suffix="first position")
+        second_item = _position(settlement, reserved="5", suffix="second position")
+        _hold(settlement, quantity="5")
+        _hold(settlement, quantity="5")
+        db.session.commit()
+        first_demand = _create_demand(settlement, first_item, requested_quantity="6")
+        second_demand = _create_demand(settlement, second_item, requested_quantity="6")
+        second_demand.reserved_quantity = Decimal("4")
+        second_demand.missing_quantity = Decimal("2")
+        db.session.commit()
+
+        _return(settlement, first_item, "1", reserve=False)
+        db.session.expire_all()
+
+        assert first_item.reserved_quantity == Decimal("4")
+        assert first_demand.reserved_quantity == Decimal("4")
+        assert first_demand.missing_quantity == Decimal("2")
+        # This other position deliberately had stale cached totals; an operation
+        # on the first position must not silently rewrite its demand.
+        assert second_item.reserved_quantity == Decimal("5")
+        assert second_demand.reserved_quantity == Decimal("4")
+        assert second_demand.missing_quantity == Decimal("2")
+        assert consistency.allocation(second_demand)[1] == Decimal("5")
 
 
 def test_use_three_releases_two_and_note_edit_keeps_missing_two(app, settlement):
@@ -518,3 +637,204 @@ def test_fulfill_from_shortage_reserves_actual_stock_and_satisfies_demand(app, s
         assert db.session.query(InventoryReservation).count() == 0
         assert db.session.query(StockIssue).count() == 0
         assert db.session.query(StockIssueItem).count() == 0
+
+
+def test_demand_without_hold_reports_physical_and_available_stock_separately(app, settlement):
+    with app.app_context():
+        part = _part(settlement)
+        part.current_stock = 20
+        db.session.commit()
+        demand = _create_demand(settlement, requested_quantity="5")
+        _, reserved, used = consistency.allocation(demand)
+        coverage = consistency.stock_coverage(part, company_id=settlement.company_id, demand=demand)
+        assert demand.service_order_item_id is None
+        assert reserved == used == 0
+        assert demand.missing_quantity == 5
+        assert coverage["available"] == 20
+
+
+def test_multiple_demands_on_distinct_positions_use_item_level_reservation_balances(app, settlement):
+    with app.app_context():
+        first_item = _position(settlement, reserved="2", suffix="first")
+        second_item = _position(settlement, reserved="3", suffix="second")
+        _hold(settlement, quantity="5")
+        db.session.commit()
+        first = _create_demand(settlement, first_item, requested_quantity="4")
+        second = _create_demand(settlement, second_item, requested_quantity="4")
+
+        assert consistency.allocation(first)[1:] == (Decimal("2"), Decimal("0"))
+        assert consistency.allocation(second)[1:] == (Decimal("3"), Decimal("0"))
+        assert first.missing_quantity == Decimal("2")
+        assert second.missing_quantity == Decimal("1")
+
+
+def test_duplicate_demands_with_unattributable_reservation_rows_still_fail_closed(app, settlement):
+    with app.app_context():
+        first_payload = _payload(settlement)
+        first_payload.update(company_id=settlement.company_id, branch_id=settlement.branch_id)
+        second_payload = dict(first_payload)
+        first = PartDemand(**first_payload)
+        second = PartDemand(**second_payload)
+        db.session.add_all([first, second])
+        _hold(settlement, quantity="2")
+        _hold(settlement, quantity="3")
+        db.session.commit()
+
+        with pytest.raises(PartDemandValidationError, match="kilka zapotrzebowań"):
+            consistency.allocation(first)
+
+
+def test_shortages_for_two_positions_with_same_product_create_independent_demands(app, settlement):
+    with app.app_context():
+        first_item = _position(settlement, suffix="first")
+        second_item = _position(settlement, suffix="second")
+        db.session.commit()
+        service = PartDemandService()
+        first = service.create_or_update_from_shortage(
+            order_id=settlement.order_id, part_id=settlement.part_id,
+            requested_quantity=Decimal("3"), available_quantity=Decimal("0"),
+            company_id=settlement.company_id, branch_id=settlement.branch_id,
+            actor_id=settlement.user_id, service_order_item_id=first_item.id,
+        ).demand
+        first_again = service.create_or_update_from_shortage(
+            order_id=settlement.order_id, part_id=settlement.part_id,
+            requested_quantity=Decimal("1"), available_quantity=Decimal("0"),
+            company_id=settlement.company_id, branch_id=settlement.branch_id,
+            actor_id=settlement.user_id, service_order_item_id=first_item.id,
+        ).demand
+        second = service.create_or_update_from_shortage(
+            order_id=settlement.order_id, part_id=settlement.part_id,
+            requested_quantity=Decimal("4"), available_quantity=Decimal("0"),
+            company_id=settlement.company_id, branch_id=settlement.branch_id,
+            actor_id=settlement.user_id, service_order_item_id=second_item.id,
+        ).demand
+
+        assert first.id != second.id
+        assert first_again.id == first.id
+        assert first_again.requested_quantity == Decimal("4")
+        assert db.session.query(PartDemand).count() == 2
+        assert first.service_order_item_id == first_item.id
+        assert second.service_order_item_id == second_item.id
+        assert consistency.allocation(first)[1] == consistency.allocation(second)[1] == 0
+
+
+def test_demand_without_position_is_allowed_only_when_order_has_no_matching_line(app, settlement):
+    with app.app_context():
+        demand = _create_demand(settlement)
+        assert demand.service_order_item_id is None
+        assert consistency.allocation(demand)[1:] == (Decimal("0"), Decimal("0"))
+
+    with app.app_context():
+        demand = db.session.query(PartDemand).one()
+        demand.is_active = False
+        _position(settlement, suffix="requires explicit link")
+        db.session.commit()
+        with pytest.raises(PartDemandValidationError, match="alokacja pozycji"):
+            _create_demand(settlement)
+
+
+def test_demands_for_filters_exact_item_id_and_null_among_same_order_positions(app, settlement):
+    with app.app_context():
+        first_item = _position(settlement, suffix="first")
+        second_item = _position(settlement, suffix="second")
+        db.session.commit()
+        first = _create_demand(settlement, first_item)
+        second = _create_demand(settlement, second_item)
+
+        unlinked_payload = _payload(settlement)
+        unlinked_payload.update(company_id=settlement.company_id, branch_id=settlement.branch_id)
+        unlinked = PartDemand(**unlinked_payload)
+        db.session.add(unlinked)
+        db.session.commit()
+
+        assert consistency.demands_for(settlement.order_id, settlement.part_id,
+            settlement.company_id, service_order_item_id=first_item.id,
+            allow_existing=True) == [first]
+        assert consistency.demands_for(settlement.order_id, settlement.part_id,
+            settlement.company_id, service_order_item_id=second_item.id,
+            allow_existing=True) == [second]
+        assert consistency.demands_for(settlement.order_id, settlement.part_id,
+            settlement.company_id, service_order_item_id=None,
+            allow_existing=True) == [unlinked]
+
+
+def test_demands_for_compiles_numeric_item_as_equality_and_none_as_is_null(app, settlement, monkeypatch):
+    captured_conditions = []
+    monkeypatch.setattr(consistency, "_rows",
+        lambda model, *conditions: captured_conditions.append(conditions) or [])
+
+    with app.app_context():
+        consistency.demands_for(settlement.order_id, settlement.part_id,
+            settlement.company_id, service_order_item_id=5, allow_existing=True)
+        numeric_sql = str(select(PartDemand).where(*captured_conditions[-1])
+            .compile(dialect=mysql_dialect()))
+        assert "part_demands.service_order_item_id = %s" in numeric_sql
+        assert "service_order_item_id IS %s" not in numeric_sql
+
+        consistency.demands_for(settlement.order_id, settlement.part_id,
+            settlement.company_id, service_order_item_id=None, allow_existing=True)
+        null_sql = str(select(PartDemand).where(*captured_conditions[-1])
+            .compile(dialect=mysql_dialect()))
+        assert "part_demands.service_order_item_id IS NULL" in null_sql
+        assert "service_order_item_id IS %s" not in null_sql
+
+
+def test_other_order_reservations_reduce_available_stock_not_own_demand_reservation(app, settlement):
+    with app.app_context():
+        _add(settlement, "4", order_id=settlement.other_order_id)
+        demand = _create_demand(settlement, requested_quantity="3")
+        part = _part(settlement)
+        coverage = consistency.stock_coverage(part, company_id=settlement.company_id, demand=demand)
+        _, reserved, used = consistency.allocation(demand)
+
+        assert part.current_stock == 10
+        assert reserved == used == 0
+        assert demand.missing_quantity == 3
+        assert coverage["available"] == 6
+
+
+def test_rw_without_item_link_does_not_choose_first_of_multiple_same_product_positions(app, settlement):
+    with app.app_context():
+        _position(settlement, reserved="2", suffix="first")
+        _position(settlement, reserved="2", suffix="second")
+        reservation = _hold(settlement, quantity="4")
+        db.session.commit()
+        issue = StockIssueService().create_issue(
+            items=[{"inventory_item_id": settlement.part_id, "quantity": "1",
+                "reservation_id": reservation.id}],
+            **_scope(settlement), actor=settlement.warehouse,
+            service_order_id=settlement.order_id,
+        )
+        before = _snapshot()
+
+        with pytest.raises(StockIssueValidationError, match="alokacja RW do pozycji"):
+            _post(settlement, issue)
+
+        assert _snapshot() == before
+
+
+def test_edit_preserves_posted_rw_usage_without_creating_another_demand(app, settlement):
+    with app.app_context():
+        item = _add(settlement, "5")
+        demand = _create_demand(settlement, item, requested_quantity="5")
+        issue = _use(settlement, item, "2")
+        _post(settlement, issue)
+        db.session.refresh(item)
+        db.session.refresh(demand)
+        assert item.used_quantity == Decimal("2")
+        assert demand.missing_quantity == Decimal("3")
+
+        updated = PartDemandService().update_demand(
+            demand_id=demand.id,
+            data=_payload(settlement, item, requested_quantity="6", reserved_quantity="999"),
+            **_demand_scope(settlement),
+        )
+
+        assert db.session.query(PartDemand).count() == 1
+        assert updated.id == demand.id
+        assert updated.reserved_quantity == Decimal("0")
+        assert updated.missing_quantity == Decimal("4")
+        assert item.used_quantity == Decimal("2")
+        posted_line = db.session.query(StockIssueItem).one()
+        assert posted_line.part_demand_id == demand.id
+        assert posted_line.service_order_item_id == item.id

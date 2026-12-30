@@ -4,6 +4,7 @@ from flask_wtf import FlaskForm
 from wtforms import (
     DateField,
     DecimalField,
+    HiddenField,
     IntegerField,
     SelectField,
     StringField,
@@ -11,24 +12,20 @@ from wtforms import (
     TextAreaField,
 )
 from wtforms.validators import DataRequired, Length, NumberRange, Optional
+from wtforms.widgets import HiddenInput
 
 from app.models.part_demand import PART_DEMAND_PRIORITY_CHOICES, PART_DEMAND_STATUS_CHOICES
 
 
 class PartDemandForm(FlaskForm):
-    service_order_id = IntegerField("Zlecenie", validators=[DataRequired(), NumberRange(min=1)])
-    service_order_item_id = IntegerField("Pozycja zlecenia", validators=[Optional(), NumberRange(min=1)])
-    inventory_item_id = SelectField("Część", coerce=int, validators=[DataRequired()])
+    service_order_id = IntegerField("Zlecenie", widget=HiddenInput(), validators=[DataRequired(), NumberRange(min=1)])
+    service_order_query = StringField("Nr zlecenia", validators=[Optional(), Length(max=255)])
+    service_order_item_id = IntegerField("Pozycja zlecenia", widget=HiddenInput(), validators=[Optional(), NumberRange(min=1)])
+    service_order_item_query = StringField("Pozycja zlecenia", validators=[Optional(), Length(max=255)])
+    inventory_item_id = IntegerField("Część", widget=HiddenInput(), validators=[DataRequired(), NumberRange(min=1)])
+    inventory_item_query = StringField("Część", validators=[Optional(), Length(max=255)])
 
     requested_quantity = DecimalField("Ilość wymagana", places=3, validators=[DataRequired(), NumberRange(min=0.001)])
-    reserved_quantity = DecimalField("Rzeczywista rezerwacja (wyliczana)", places=3, validators=[Optional(), NumberRange(min=0)], render_kw={"readonly": True})
-    missing_quantity = DecimalField(
-        "Ilość brakująca",
-        places=3,
-        validators=[Optional(), NumberRange(min=0)],
-        render_kw={"readonly": True, "tabindex": "-1"},
-    )
-
     status = SelectField("Status", choices=PART_DEMAND_STATUS_CHOICES, validators=[DataRequired()])
     priority = SelectField("Priorytet", choices=PART_DEMAND_PRIORITY_CHOICES, validators=[DataRequired()])
     expected_date = DateField("Planowany termin", validators=[Optional()])

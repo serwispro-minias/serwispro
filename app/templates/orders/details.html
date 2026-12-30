@@ -65,6 +65,8 @@
             href="{{ url_for('technician_tasks.order_tasks', order_id=order.id) }}">Zadania techników</a>
         <a class="btn btn-outline-primary" href="{{ url_for('part_demands.index', order_id=order.id) }}">Zapotrzebowanie
             części</a>
+        <a class="btn btn-primary" href="{{ url_for('part_demands.create', order_id=order.id) }}">Nowe
+            zapotrzebowanie</a>
         <form method="post" action="{{ url_for('stock_issues.issue_order', service_order_id=order.id) }}"
             class="d-inline">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

@@ -214,6 +214,7 @@ class ServiceOrderItemService:
                     company_id=company_id, branch_id=order.branch_id, actor_id=user_id,
                     service_order_item_id=item.id, commit=False,
                 )
+            self._sync_demand(item, user_id)
         db.session.commit()
         return item
 
@@ -256,6 +257,20 @@ class ServiceOrderItemService:
             payload = {"quantity": quantity, "service_order_item_id": item.id,
                        "settlement_version": item.version}
             payload["inventory_item_id" if item.item_type == "PART" else "material_id"] = item.item_id
+            if item.item_type == "PART":
+                from app.models.part_demand import PartDemand
+                demands = db.session.scalars(select(PartDemand).where(
+                    PartDemand.service_order_id == order_id,
+                    PartDemand.inventory_item_id == item.item_id,
+                    PartDemand.service_order_item_id == item.id,
+                    PartDemand.company_id == company_id, PartDemand.is_active.is_(True),
+                    PartDemand.status != "CANCELLED")).all()
+                from app.part_demands import consistency
+                if len(demands) > 1:
+                    raise ServiceOrderItemValidationError("Niejednoznaczna alokacja zapotrzebowań dla tej pozycji zlecenia.")
+                if demands:
+                    consistency.allocation(demands[0])
+                    payload["part_demand_id"] = demands[0].id
             return stock_issue_service.create_issue(
                 items=[payload], company_id=company_id, branch_id=item.branch_id,
                 actor=actor, service_order_id=order_id,
@@ -350,8 +365,7 @@ class ServiceOrderItemService:
         from app.part_demands.exceptions import PartDemandValidationError
         try:
             db.session.flush()
-            for demand in consistency.for_item(item):
-                consistency.synchronize(demand, user_id)
+            consistency.synchronize_item_demands(item, user_id)
         except PartDemandValidationError as exc:
             db.session.rollback()
             raise ServiceOrderItemValidationError(str(exc)) from exc

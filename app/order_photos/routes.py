@@ -16,6 +16,8 @@ from flask import (
 from flask_login import current_user, login_required
 from sqlalchemy.exc import OperationalError
 
+from app.core.security import current_company_id
+
 from . import bp
 from .exceptions import (
     ServiceOrderPhotoNotFoundError,
@@ -35,8 +37,8 @@ from .service import MAX_UPLOAD_REQUEST_BYTES, ServiceOrderPhotoService
 service = ServiceOrderPhotoService()
 
 
-def _company_id() -> int | None:
-    return getattr(current_user, "company_id", None)
+def _company_id() -> int:
+    return current_company_id(current_user)
 
 
 def _branch_id() -> int | None:
@@ -54,12 +56,16 @@ def _upload_root() -> Path:
     return (Path(current_app.root_path).parent / "uploads").resolve()
 
 
-def _filter_form(order_id: int, *, company_id: int, branch_id: int | None) -> ServiceOrderPhotoFilterForm:
+def _filter_form(
+    order_id: int, *, company_id: int, branch_id: int | None
+) -> ServiceOrderPhotoFilterForm:
     form = ServiceOrderPhotoFilterForm(request.args, meta={"csrf": False})
     form.photo_type.choices = [("", "Wszystkie")] + service.get_type_choices()
     if "photo_type" not in request.args:
         form.photo_type.data = ""
-    form.author_id.choices = service.author_choices(order_id=order_id, company_id=company_id, branch_id=branch_id)
+    form.author_id.choices = service.author_choices(
+        order_id=order_id, company_id=company_id, branch_id=branch_id
+    )
     form.author_id.data = request.args.get("author_id", type=int, default=-1)
     return form
 
@@ -109,14 +115,27 @@ def upload(order_id: int):
     is_xhr = request.headers.get("X-Requested-With") == "XMLHttpRequest"
     if request.content_length and request.content_length > MAX_UPLOAD_REQUEST_BYTES:
         if is_xhr:
-            return jsonify({"ok": False, "message": "Łączny rozmiar przesyłanych zdjęć jest zbyt duży."}), 413
+            return (
+                jsonify(
+                    {"ok": False, "message": "Łączny rozmiar przesyłanych zdjęć jest zbyt duży."}
+                ),
+                413,
+            )
         flash("Łączny rozmiar przesyłanych zdjęć jest zbyt duży.", "danger")
         return redirect(url_for("orders.details", order_id=order_id, tab="photos"))
 
     form = ServiceOrderPhotoUploadForm()
     if not form.validate_on_submit():
         if is_xhr:
-            return jsonify({"ok": False, "message": "Nie udało się przesłać zdjęć. Sprawdź etap i wybrane pliki."}), 400
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "message": "Nie udało się przesłać zdjęć. Sprawdź etap i wybrane pliki.",
+                    }
+                ),
+                400,
+            )
         flash("Nie udało się przesłać zdjęć.", "danger")
         return redirect(url_for("orders.details", order_id=order_id, tab="photos"))
 
@@ -198,7 +217,12 @@ def file(photo_id: int):
         abort(404)
 
     try:
-        row = service.get_photo(photo_id=photo_id, company_id=company_id, branch_id=_branch_id(), for_customer=_is_customer_portal_role())
+        row = service.get_photo(
+            photo_id=photo_id,
+            company_id=company_id,
+            branch_id=_branch_id(),
+            for_customer=_is_customer_portal_role(),
+        )
         full_path = service.resolve_original_path(upload_root=_upload_root(), photo=row)
     except (ServiceOrderPhotoNotFoundError, ServiceOrderPhotoPermissionError):
         abort(404)
@@ -223,7 +247,12 @@ def thumbnail(photo_id: int):
         abort(404)
 
     try:
-        row = service.get_photo(photo_id=photo_id, company_id=company_id, branch_id=_branch_id(), for_customer=_is_customer_portal_role())
+        row = service.get_photo(
+            photo_id=photo_id,
+            company_id=company_id,
+            branch_id=_branch_id(),
+            for_customer=_is_customer_portal_role(),
+        )
         full_path = service.resolve_thumbnail_path(upload_root=_upload_root(), photo=row)
     except (ServiceOrderPhotoNotFoundError, ServiceOrderPhotoPermissionError):
         abort(404)
@@ -357,7 +386,11 @@ def delete_annotation(annotation_id: int):
 
     form = PhotoAnnotationDeleteForm()
     if not form.validate_on_submit():
-        return {"ok": False, "message": "Niepoprawne zadanie usuniecia.", "errors": form.errors}, 400
+        return {
+            "ok": False,
+            "message": "Niepoprawne zadanie usuniecia.",
+            "errors": form.errors,
+        }, 400
     if not str(form.annotation_id.data).isdigit() or int(form.annotation_id.data) != annotation_id:
         return {"ok": False, "message": "Niepoprawny identyfikator oznaczenia."}, 400
 

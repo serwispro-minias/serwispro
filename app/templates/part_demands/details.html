@@ -42,6 +42,11 @@
                     <dd class="col-sm-8">{{ demand.reserved_quantity }}</dd>
                     <dt class="col-sm-4">Brakujące</dt>
                     <dd class="col-sm-8">{{ demand.missing_quantity }}</dd>
+                    <dt class="col-sm-4">Stan fizyczny</dt>
+                    <dd class="col-sm-8">{{ demand.inventory_item.current_stock }}</dd>
+                    <dt class="col-sm-4">Wolne do rezerwacji</dt>
+                    <dd class="col-sm-8">{% if stock_coverage.ambiguous %}Wymaga uzgodnienia{% else %}{{
+                        stock_coverage.available }}{% endif %}</dd>
                     <dt class="col-sm-4">Notatki</dt>
                     <dd class="col-sm-8">{{ demand.notes or '-' }}</dd>
                 </dl>

@@ -68,18 +68,26 @@ class CatalogService:
         self.services = ServicesRepository()
         self.stock = StockRepository()
 
+    @staticmethod
+    def _require_company_id(company_id: int | None) -> int:
+        if company_id is None:
+            raise CatalogValidationError("Brak identyfikatora firmy.")
+        return company_id
+
     def _tenant_payload(self, *, company_id: int | None, branch_id: int | None) -> dict[str, Any]:
-        payload: dict[str, Any] = {}
-        if company_id is not None:
-            payload["company_id"] = company_id
+        payload: dict[str, Any] = {"company_id": self._require_company_id(company_id)}
         if branch_id is not None:
             payload["branch_id"] = branch_id
         return payload
 
-    def _last_demand_id_for_order(self, *, order_id: int, company_id: int | None, branch_id: int | None) -> int | None:
+    def _last_demand_id_for_order(
+        self, *, order_id: int, company_id: int | None, branch_id: int | None
+    ) -> int | None:
         from app.models.part_demand import PartDemand
 
-        query = db.session.query(PartDemand).filter(PartDemand.service_order_id == order_id, PartDemand.is_active.is_(True))
+        query = db.session.query(PartDemand).filter(
+            PartDemand.service_order_id == order_id, PartDemand.is_active.is_(True)
+        )
         if company_id is not None:
             query = query.filter(PartDemand.company_id == company_id)
         if branch_id is not None:
@@ -87,35 +95,57 @@ class CatalogService:
         demand = query.order_by(PartDemand.created_at.desc(), PartDemand.id.desc()).first()
         return demand.id if demand is not None else None
 
-    def list_entities(self, repository: Any, *, page: int, per_page: int, company_id: int | None, query_text: str | None) -> dict[str, Any]:
-        return repository.list_paginated(page=page, per_page=per_page, company_id=company_id, query_text=query_text)
+    def list_entities(
+        self,
+        repository: Any,
+        *,
+        page: int,
+        per_page: int,
+        company_id: int | None,
+        query_text: str | None,
+    ) -> dict[str, Any]:
+        return repository.list_paginated(
+            page=page,
+            per_page=per_page,
+            company_id=self._require_company_id(company_id),
+            query_text=query_text,
+        )
 
     def category_choices(self, *, company_id: int | None) -> list[tuple[int, str]]:
-        return self.categories.list_choices(company_id=company_id)
+        return self.categories.list_choices(company_id=self._require_company_id(company_id))
 
     def supplier_choices(self, *, company_id: int | None) -> list[tuple[int, str]]:
-        return self.suppliers.list_choices(company_id=company_id)
+        return self.suppliers.list_choices(company_id=self._require_company_id(company_id))
 
     def manufacturer_choices(self, *, company_id: int | None) -> list[tuple[int, str]]:
-        return self.manufacturers.list_choices(company_id=company_id)
+        return self.manufacturers.list_choices(company_id=self._require_company_id(company_id))
 
     def vat_rate_choices(self, *, company_id: int | None) -> list[tuple[int, str]]:
-        return self.vat_rates.list_choices(company_id=company_id)
+        return self.vat_rates.list_choices(company_id=self._require_company_id(company_id))
 
     def part_choices(self, *, company_id: int | None) -> list[tuple[int, str]]:
-        return self.parts.list_choices(company_id=company_id)
+        return self.parts.list_choices(company_id=self._require_company_id(company_id))
 
     def material_choices(self, *, company_id: int | None) -> list[tuple[int, str]]:
-        return self.materials.list_choices(company_id=company_id)
+        return self.materials.list_choices(company_id=self._require_company_id(company_id))
 
     def service_choices(self, *, company_id: int | None) -> list[tuple[int, str]]:
-        return self.services.list_choices(company_id=company_id)
+        return self.services.list_choices(company_id=self._require_company_id(company_id))
 
-    def create_entity(self, repository: Any, data: dict[str, Any], *, company_id: int | None, branch_id: int | None) -> Any:
+    def create_entity(
+        self,
+        repository: Any,
+        data: dict[str, Any],
+        *,
+        company_id: int | None,
+        branch_id: int | None,
+    ) -> Any:
         data = self._sanitize_form_payload(data)
         if repository is self.parts or repository is self.materials:
             if _safe_decimal(data.get("current_stock")) != 0:
-                raise CatalogValidationError("Nowy produkt musi mieć stan 0. Przyjęcie wykonaj dokumentem magazynowym.")
+                raise CatalogValidationError(
+                    "Nowy produkt musi mieć stan 0. Przyjęcie wykonaj dokumentem magazynowym."
+                )
         data.update(self._tenant_payload(company_id=company_id, branch_id=branch_id))
         data = self._normalize_foreign_keys(data)
         self._validate_part_vat(repository, data, company_id=company_id)
@@ -124,7 +154,16 @@ class CatalogService:
         db.session.commit()
         return entity
 
-    def update_entity(self, repository: Any, entity_id: int, data: dict[str, Any], *, company_id: int | None, branch_id: int | None = None) -> Any:
+    def update_entity(
+        self,
+        repository: Any,
+        entity_id: int,
+        data: dict[str, Any],
+        *,
+        company_id: int | None,
+        branch_id: int | None = None,
+    ) -> Any:
+        company_id = self._require_company_id(company_id)
         entity = repository.get(entity_id, company_id=company_id)
         if entity is None:
             raise CatalogNotFoundError("Nie znaleziono rekordu.")
@@ -133,8 +172,12 @@ class CatalogService:
         if repository is self.parts or repository is self.materials:
             if branch_id is not None and entity.branch_id not in {None, branch_id}:
                 raise CatalogValidationError("Produkt niedostępny w bieżącym oddziale.")
-            if "current_stock" in data and _safe_decimal(data["current_stock"]) != Decimal(entity.current_stock):
-                raise CatalogValidationError("Edycja kartoteki nie zmienia stanu. Użyj jawnej korekty lub dokumentu magazynowego.")
+            if "current_stock" in data and _safe_decimal(data["current_stock"]) != Decimal(
+                entity.current_stock
+            ):
+                raise CatalogValidationError(
+                    "Edycja kartoteki nie zmienia stanu. Użyj jawnej korekty lub dokumentu magazynowego."
+                )
             data.pop("current_stock", None)
         data = self._normalize_foreign_keys(data)
         self._validate_part_vat(repository, data, company_id=company_id)
@@ -152,6 +195,7 @@ class CatalogService:
         return {k: v for k, v in data.items() if k not in {"csrf_token", "submit"}}
 
     def delete_entity(self, repository: Any, entity_id: int, *, company_id: int | None) -> None:
+        company_id = self._require_company_id(company_id)
         entity = repository.get(entity_id, company_id=company_id)
         if entity is None:
             raise CatalogNotFoundError("Nie znaleziono rekordu.")
@@ -159,6 +203,7 @@ class CatalogService:
         db.session.commit()
 
     def get_entity_or_404(self, repository: Any, entity_id: int, *, company_id: int | None) -> Any:
+        company_id = self._require_company_id(company_id)
         entity = repository.get(entity_id, company_id=company_id)
         if entity is None:
             raise CatalogNotFoundError("Nie znaleziono rekordu.")
@@ -186,45 +231,79 @@ class CatalogService:
 
         try:
             stock_issue_service._assert_manage(actor)
-            if company_id is None or getattr(actor, "company_id", None) != company_id or getattr(actor, "branch_id", None) != branch_id:
+            if (
+                company_id is None
+                or getattr(actor, "company_id", None) != company_id
+                or getattr(actor, "branch_id", None) != branch_id
+            ):
                 raise CatalogValidationError("Nieprawidłowy zakres firmy lub oddziału użytkownika.")
             if movement_type != "ADJUSTMENT":
-                raise CatalogValidationError("Katalog dopuszcza wyłącznie jawną korektę. Wydanie wykonaj przez RW, rezerwację i zwolnienie przez zlecenie, przyjęcie przez PZ lub bilans otwarcia.")
+                raise CatalogValidationError(
+                    "Katalog dopuszcza wyłącznie jawną korektę. Wydanie wykonaj przez RW, rezerwację i zwolnienie przez zlecenie, przyjęcie przez PZ lub bilans otwarcia."
+                )
             if entity_type not in {"part", "material"}:
                 raise CatalogValidationError("Nieprawidłowy typ produktu.")
             try:
                 quantity = Decimal(str(quantity))
             except Exception:
                 raise CatalogValidationError("Nieprawidłowy stan po korekcie.") from None
-            if not quantity.is_finite() or quantity < 0 or quantity != quantity.quantize(Decimal("0.001")):
-                raise CatalogValidationError("Stan po korekcie musi być nieujemny, do 3 miejsc po przecinku.")
+            if (
+                not quantity.is_finite()
+                or quantity < 0
+                or quantity != quantity.quantize(Decimal("0.001"))
+            ):
+                raise CatalogValidationError(
+                    "Stan po korekcie musi być nieujemny, do 3 miejsc po przecinku."
+                )
             if entity_type == "part" and quantity != quantity.to_integral_value():
                 raise CatalogValidationError("Stan części musi być całkowity.")
             if not (note or "").strip() or not (reference_id or "").strip():
                 raise CatalogValidationError("Korekta wymaga uzasadnienia i numeru dokumentu.")
             model = CatalogPart if entity_type == "part" else CatalogMaterial
-            query = select(model).where(model.id == entity_id, model.company_id == company_id, model.is_active.is_(True))
+            query = select(model).where(
+                model.id == entity_id, model.company_id == company_id, model.is_active.is_(True)
+            )
             if branch_id is not None:
                 query = query.where(or_(model.branch_id == branch_id, model.branch_id.is_(None)))
-            product = db.session.scalar(query.with_for_update().execution_options(populate_existing=True))
+            product = db.session.scalar(
+                query.with_for_update().execution_options(populate_existing=True)
+            )
             if product is None:
                 raise CatalogNotFoundError("Produkt niedostępny w bieżącej firmie i oddziale.")
             from app.inventory.reservation_service import reserved_stock
-            held = reserved_stock(item_type="PART" if entity_type == "part" else "MATERIAL", item_id=product.id, company_id=company_id)
+
+            held = reserved_stock(
+                item_type="PART" if entity_type == "part" else "MATERIAL",
+                item_id=product.id,
+                company_id=company_id,
+            )
             if quantity < held:
-                raise CatalogValidationError("Korekta nie może obniżyć stanu poniżej aktywnych rezerwacji. Najpierw uzgodnij rezerwacje.")
-            updater = self.stock.update_part_stock if entity_type == "part" else self.stock.update_material_stock
+                raise CatalogValidationError(
+                    "Korekta nie może obniżyć stanu poniżej aktywnych rezerwacji. Najpierw uzgodnij rezerwacje."
+                )
+            updater = (
+                self.stock.update_part_stock
+                if entity_type == "part"
+                else self.stock.update_material_stock
+            )
             before, after = updater(product, quantity=quantity, movement_type="ADJUSTMENT")
-            movement = self.stock.create_movement({
-                **self._tenant_payload(company_id=company_id, branch_id=branch_id),
-                "item_type": "PART" if entity_type == "part" else "MATERIAL",
-                "part_id" if entity_type == "part" else "material_id": product.id,
-                "movement_type": "ADJUSTMENT", "quantity": quantity,
-                "stock_before": before, "stock_after": after,
-                "reference_type": "ADJUSTMENT", "reference_id": reference_id.strip(),
-                "note": note.strip(), "user_id": getattr(actor, "id", None),
-                "created_by": getattr(actor, "id", None), "updated_by": getattr(actor, "id", None),
-            })
+            movement = self.stock.create_movement(
+                {
+                    **self._tenant_payload(company_id=company_id, branch_id=branch_id),
+                    "item_type": "PART" if entity_type == "part" else "MATERIAL",
+                    "part_id" if entity_type == "part" else "material_id": product.id,
+                    "movement_type": "ADJUSTMENT",
+                    "quantity": quantity,
+                    "stock_before": before,
+                    "stock_after": after,
+                    "reference_type": "ADJUSTMENT",
+                    "reference_id": reference_id.strip(),
+                    "note": note.strip(),
+                    "user_id": getattr(actor, "id", None),
+                    "created_by": getattr(actor, "id", None),
+                    "updated_by": getattr(actor, "id", None),
+                }
+            )
             db.session.commit()
             return movement
         except StockIssuePermissionError as exc:
@@ -265,14 +344,26 @@ class CatalogService:
 
         from app.inventory.reservation_service import reserved_stock
         from app.models.catalog_part import InventoryItem
-        part = db.session.scalar(select(InventoryItem).where(InventoryItem.id == part.id).with_for_update().execution_options(populate_existing=True))
-        current_stock = max(Decimal("0"), Decimal(part.current_stock) - reserved_stock(item_type="PART", item_id=part.id, company_id=company_id))
+
+        part = db.session.scalar(
+            select(InventoryItem)
+            .where(InventoryItem.id == part.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        current_stock = max(
+            Decimal("0"),
+            Decimal(part.current_stock)
+            - reserved_stock(item_type="PART", item_id=part.id, company_id=company_id),
+        )
         reserved_quantity = min(quantity, current_stock)
         missing_quantity = max(Decimal("0"), quantity - reserved_quantity)
 
         if current_stock <= Decimal("0"):
             if not create_shortage:
-                return ReservePartForOrderResult(reservation=None, demand_id=None, demand_missing_quantity=quantity)
+                return ReservePartForOrderResult(
+                    reservation=None, demand_id=None, demand_missing_quantity=quantity
+                )
             if company_id is None:
                 raise CatalogValidationError("Brak kontekstu firmy dla zapotrzebowania na część.")
             from app.part_demands.service import PartDemandService
@@ -293,14 +384,22 @@ class CatalogService:
                 demand_missing_quantity=demand_result.missing_quantity,
             )
 
-        movement = self.stock.create_movement({
-            **self._tenant_payload(company_id=company_id, branch_id=branch_id),
-            "item_type": "PART", "part_id": part.id, "movement_type": "RESERVATION",
-            "quantity": reserved_quantity, "stock_before": part.current_stock,
-            "stock_after": part.current_stock, "service_order_id": order.id,
-            "reference_type": "SERVICE_ORDER", "reference_id": str(order.id),
-            "note": "Rezerwacja bez zmiany stanu fizycznego", "user_id": user_id,
-        })
+        movement = self.stock.create_movement(
+            {
+                **self._tenant_payload(company_id=company_id, branch_id=branch_id),
+                "item_type": "PART",
+                "part_id": part.id,
+                "movement_type": "RESERVATION",
+                "quantity": reserved_quantity,
+                "stock_before": part.current_stock,
+                "stock_after": part.current_stock,
+                "service_order_id": order.id,
+                "reference_type": "SERVICE_ORDER",
+                "reference_id": str(order.id),
+                "note": "Rezerwacja bez zmiany stanu fizycznego",
+                "user_id": user_id,
+            }
+        )
 
         reservation = self.stock.reserve_part(
             {
@@ -333,7 +432,13 @@ class CatalogService:
             db.session.commit()
         return ReservePartForOrderResult(
             reservation=reservation,
-            demand_id=None if missing_quantity <= Decimal("0") else self._last_demand_id_for_order(order_id=order.id, company_id=company_id, branch_id=branch_id),
+            demand_id=(
+                None
+                if missing_quantity <= Decimal("0")
+                else self._last_demand_id_for_order(
+                    order_id=order.id, company_id=company_id, branch_id=branch_id
+                )
+            ),
             demand_missing_quantity=missing_quantity if missing_quantity > Decimal("0") else None,
         )
 
@@ -433,7 +538,9 @@ class CatalogService:
         db.session.commit()
         return line
 
-    def apply_auto_issue_materials(self, *, order_id: int, user_id: int | None, company_id: int | None, branch_id: int | None) -> list[ServiceOrderMaterialUsage]:
+    def apply_auto_issue_materials(
+        self, *, order_id: int, user_id: int | None, company_id: int | None, branch_id: int | None
+    ) -> list[ServiceOrderMaterialUsage]:
         auto_materials = self.materials.list_auto_issue(company_id=company_id)
         result: list[ServiceOrderMaterialUsage] = []
         for material in auto_materials:
@@ -453,16 +560,24 @@ class CatalogService:
             result.append(usage)
         return result
 
-    def get_order_catalog_summary(self, *, order_id: int, company_id: int | None, branch_id: int | None) -> dict[str, Any]:
+    def get_order_catalog_summary(
+        self, *, order_id: int, company_id: int | None, branch_id: int | None
+    ) -> dict[str, Any]:
         order = self.stock.get_service_order(order_id, company_id=company_id, branch_id=branch_id)
         if order is None:
             raise CatalogNotFoundError("Nie znaleziono zlecenia serwisowego.")
 
         return {
             "order": order,
-            "reservations": self.stock.list_part_reservations(order_id=order.id, company_id=company_id, branch_id=branch_id),
-            "usages": self.stock.list_material_usages(order_id=order.id, company_id=company_id, branch_id=branch_id),
-            "service_lines": self.stock.list_service_lines(order_id=order.id, company_id=company_id, branch_id=branch_id),
+            "reservations": self.stock.list_part_reservations(
+                order_id=order.id, company_id=company_id, branch_id=branch_id
+            ),
+            "usages": self.stock.list_material_usages(
+                order_id=order.id, company_id=company_id, branch_id=branch_id
+            ),
+            "service_lines": self.stock.list_service_lines(
+                order_id=order.id, company_id=company_id, branch_id=branch_id
+            ),
         }
 
     def _assert_unique(self, repository: Any, code: str | None, *, company_id: int | None) -> None:
@@ -472,7 +587,9 @@ class CatalogService:
         if existing is not None:
             raise CatalogValidationError("Kod już istnieje.")
 
-    def _validate_part_vat(self, repository: Any, data: dict[str, Any], *, company_id: int | None) -> None:
+    def _validate_part_vat(
+        self, repository: Any, data: dict[str, Any], *, company_id: int | None
+    ) -> None:
         if repository is not self.parts or "vat_id" not in data:
             return
         vat_id = data.get("vat_id")

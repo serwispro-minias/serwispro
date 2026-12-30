@@ -28,8 +28,9 @@ class DeviceRepository:
         unassigned_only: bool = False,
     ) -> list[Any]:
         filters: list[Any] = [Device.is_active.is_(True)]
-        if company_id is not None:
-            filters.append(Device.company_id == company_id)
+        if company_id is None:
+            return [*filters, Device.id == -1]
+        filters.append(Device.company_id == company_id)
         if customer_id is not None:
             filters.append(Device.customer_id == customer_id)
         if unassigned_only:
@@ -75,14 +76,22 @@ class DeviceRepository:
 
         page = max(page, 1)
         per_page = max(per_page, 1)
-        total = self.count(company_id=company_id, customer_id=customer_id, unassigned_only=unassigned_only)
+        total = self.count(
+            company_id=company_id, customer_id=customer_id, unassigned_only=unassigned_only
+        )
         offset = (page - 1) * per_page
 
         items = list(
             db.session.scalars(
                 select(Device)
                 .options(selectinload(Device.customer))
-                .where(*self._active_filters(company_id=company_id, customer_id=customer_id, unassigned_only=unassigned_only))
+                .where(
+                    *self._active_filters(
+                        company_id=company_id,
+                        customer_id=customer_id,
+                        unassigned_only=unassigned_only,
+                    )
+                )
                 .order_by(Device.id.desc())
                 .offset(offset)
                 .limit(per_page)
@@ -111,33 +120,39 @@ class DeviceRepository:
 
         page = max(page, 1)
         per_page = max(per_page, 1)
-        filters = self._active_filters(company_id=company_id, customer_id=customer_id, unassigned_only=unassigned_only)
+        filters = self._active_filters(
+            company_id=company_id, customer_id=customer_id, unassigned_only=unassigned_only
+        )
         search_clause = contextual_search(
-            Device.manufacturer, Device.model, Device.serial_number,
-            Device.inventory_number, Device.device_type,
-            Device.condition_description, Device.accessories, Device.notes,
+            Device.manufacturer,
+            Device.model,
+            Device.serial_number,
+            Device.inventory_number,
+            Device.device_type,
+            Device.condition_description,
+            Device.accessories,
+            Device.notes,
             query=query,
         )
 
         total = int(
             db.session.scalar(
-                select(func.count())
-                .select_from(Device)
-                .where(*filters)
-                .where(search_clause)
+                select(func.count()).select_from(Device).where(*filters).where(search_clause)
             )
             or 0
         )
         offset = (page - 1) * per_page
-        items = list(db.session.scalars(
-            select(Device)
-            .options(selectinload(Device.customer))
-            .where(*filters)
-            .where(search_clause)
-            .order_by(Device.id.desc())
-            .offset(offset)
-            .limit(per_page)
-        ).all())
+        items = list(
+            db.session.scalars(
+                select(Device)
+                .options(selectinload(Device.customer))
+                .where(*filters)
+                .where(search_clause)
+                .order_by(Device.id.desc())
+                .offset(offset)
+                .limit(per_page)
+            ).all()
+        )
 
         return {
             "items": items,
@@ -160,7 +175,9 @@ class DeviceRepository:
             Device.is_active.is_(True),
         ]
         search_clause = contextual_search(
-            Device.device_type, Device.manufacturer, Device.model,
+            Device.device_type,
+            Device.manufacturer,
+            Device.model,
             query=query,
         )
         statement = (
@@ -180,7 +197,9 @@ class DeviceRepository:
         db.session.flush()
         return device
 
-    def update(self, device_id: int, data: dict[str, Any], company_id: int | None = None) -> Device | None:
+    def update(
+        self, device_id: int, data: dict[str, Any], company_id: int | None = None
+    ) -> Device | None:
         """Update an active device by id."""
 
         device = self.get_by_id(device_id, company_id=company_id)
@@ -206,14 +225,26 @@ class DeviceRepository:
         db.session.add(device)
         db.session.flush()
 
-    def count(self, company_id: int | None = None, customer_id: int | None = None, *, unassigned_only: bool = True) -> int:
+    def count(
+        self,
+        company_id: int | None = None,
+        customer_id: int | None = None,
+        *,
+        unassigned_only: bool = True,
+    ) -> int:
         """Count active devices with optional scoping."""
 
         return int(
             db.session.scalar(
                 select(func.count())
                 .select_from(Device)
-                .where(*self._active_filters(company_id=company_id, customer_id=customer_id, unassigned_only=unassigned_only))
+                .where(
+                    *self._active_filters(
+                        company_id=company_id,
+                        customer_id=customer_id,
+                        unassigned_only=unassigned_only,
+                    )
+                )
             )
             or 0
         )
