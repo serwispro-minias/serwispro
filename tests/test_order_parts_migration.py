@@ -292,7 +292,8 @@ def test_revision_is_single_next_step_after_database_revision():
     from alembic.script import ScriptDirectory
 
     scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrations"))
-    assert scripts.get_heads() == ["a2c3d4e5f6b7"]
+    assert scripts.get_heads() == ["b3d4e5f6a7c8"]
+    assert scripts.get_revision("b3d4e5f6a7c8").down_revision == "a2c3d4e5f6b7"
     assert scripts.get_revision("a2c3d4e5f6b7").down_revision == "91c2d4e7f6a8"
     assert scripts.get_revision("91c2d4e7f6a8").down_revision == "8b3d0e5f2c91"
     assert scripts.get_revision("8b3d0e5f2c91").down_revision == "7a2c9f4e1b80"

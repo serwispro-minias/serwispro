@@ -11,6 +11,7 @@ from app.models.catalog_material import CatalogMaterial
 from app.models.catalog_part import CatalogPart
 from app.models.catalog_service_item import CatalogServiceItem
 from app.models.catalog_stock_movement import CatalogStockMovement
+from app.models.company_module import CompanyModule
 from app.models.customer import Customer
 from app.models.device import Device
 from app.models.inventory_reservation import InventoryReservation
@@ -48,11 +49,29 @@ def order_items_schema(app):
                 ServiceEstimateItem.__table__,
                 ServiceOrderItem.__table__,
                 PurchaseRequest.__table__,
-                ServiceOrderPartReservation.__table__, InventoryReservation.__table__,
-                StockIssue.__table__, StockIssueItem.__table__, PartDemand.__table__,
-                Role.__table__, UserRole.__table__,
+                ServiceOrderPartReservation.__table__,
+                InventoryReservation.__table__,
+                StockIssue.__table__,
+                StockIssueItem.__table__,
+                PartDemand.__table__,
+                Role.__table__,
+                UserRole.__table__,
+                CompanyModule.__table__,
             ],
         )
+        db.session.add_all(
+            [
+                CompanyModule(
+                    company_id=app.config["TEST_COMPANY_ID"], module_code="ORDERS", is_enabled=True
+                ),
+                CompanyModule(
+                    company_id=app.config["TEST_COMPANY_ID"],
+                    module_code="INVENTORY",
+                    is_enabled=True,
+                ),
+            ]
+        )
+        db.session.commit()
 
     yield
 
@@ -61,9 +80,14 @@ def order_items_schema(app):
         db.Model.metadata.drop_all(
             bind=db.engine,
             tables=[
-                StockIssueItem.__table__, StockIssue.__table__, PartDemand.__table__,
-                ServiceOrderPartReservation.__table__, InventoryReservation.__table__,
-                UserRole.__table__, Role.__table__,
+                StockIssueItem.__table__,
+                StockIssue.__table__,
+                PartDemand.__table__,
+                ServiceOrderPartReservation.__table__,
+                InventoryReservation.__table__,
+                UserRole.__table__,
+                Role.__table__,
+                CompanyModule.__table__,
                 ServiceOrderItem.__table__,
                 CatalogStockMovement.__table__,
                 CatalogServiceItem.__table__,
@@ -159,12 +183,22 @@ def _create_catalog_records(company_id: int):
 def _patch_order_view_dependencies(monkeypatch):
     from app.orders import routes as orders_routes
 
-    monkeypatch.setattr(orders_routes.service, "get_status_history", lambda order_id, company_id: [])
-    monkeypatch.setattr(orders_routes.notification_service, "list_messages_for_order", lambda order_id, company_id, branch_id: [])
-    monkeypatch.setattr(orders_routes.action_service, "list_actions", lambda order_id, company_id, branch_id: [])
+    monkeypatch.setattr(
+        orders_routes.service, "get_status_history", lambda order_id, company_id: []
+    )
+    monkeypatch.setattr(
+        orders_routes.notification_service,
+        "list_messages_for_order",
+        lambda order_id, company_id, branch_id: [],
+    )
+    monkeypatch.setattr(
+        orders_routes.action_service, "list_actions", lambda order_id, company_id, branch_id: []
+    )
 
 
-def test_order_items_tab_and_lifecycle(auth_client, app, company_id, order_items_schema, monkeypatch):
+def test_order_items_tab_and_lifecycle(
+    auth_client, app, company_id, order_items_schema, monkeypatch
+):
     _patch_order_view_dependencies(monkeypatch)
 
     with app.app_context():
@@ -173,7 +207,9 @@ def test_order_items_tab_and_lifecycle(auth_client, app, company_id, order_items
         role = Role(name="Magazynier", company_id=company_id)
         db.session.add(role)
         db.session.flush()
-        db.session.add(UserRole(user_id=app.config["TEST_USER_ID"], role_id=role.id, company_id=company_id))
+        db.session.add(
+            UserRole(user_id=app.config["TEST_USER_ID"], role_id=role.id, company_id=company_id)
+        )
         db.session.commit()
 
     response = auth_client.get(f"/orders/{order_id}?tab=items")
@@ -228,7 +264,12 @@ def test_order_items_tab_and_lifecycle(auth_client, app, company_id, order_items
     assert add_service.get_json()["ok"] is True
 
     with app.app_context():
-        items = db.session.query(ServiceOrderItem).filter_by(service_order_id=order_id).order_by(ServiceOrderItem.id.asc()).all()
+        items = (
+            db.session.query(ServiceOrderItem)
+            .filter_by(service_order_id=order_id)
+            .order_by(ServiceOrderItem.id.asc())
+            .all()
+        )
         assert len(items) == 3
         totals = ServiceOrderItemService().compute_totals(
             [

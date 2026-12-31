@@ -17,6 +17,7 @@ from app.common import bp as common_bp
 from app.customers import bp as customers_bp
 from app.dashboard import bp as dashboard_bp
 from app.devices import bp as devices_bp
+from app.estimate_approval import bp as estimate_approval_bp
 from app.extensions import csrf, db, login_manager, migrate
 from app.goods_receipts import bp as goods_receipts_bp
 from app.inventory import bp as inventory_bp
@@ -72,6 +73,12 @@ def create_app(environment: str | None = None) -> Flask:
         current_user, code, getattr(current_user, "company_id", None)
     )
     register_rbac_guard(app)
+    from app.modules import company_module_service
+
+    app.config.setdefault(
+        "RBAC_MODULE_ACCESS_CHECKER",
+        lambda company_id, module_code: company_module_service.is_enabled(company_id, module_code),
+    )
     register_blueprints(app)
     register_routes(app)
     from app.order_photos.cli import register_cli as register_order_photo_cli
@@ -124,6 +131,7 @@ def register_blueprints(app: Flask) -> None:
         dashboard_bp,
         customers_bp,
         devices_bp,
+        estimate_approval_bp,
         orders_bp,
         order_photos_bp,
         part_demands_bp,

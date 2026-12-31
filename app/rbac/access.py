@@ -18,6 +18,7 @@ from app.models.user_role import UserRole
 from app.settings.access import has_company_admin_role
 
 from .endpoint_permissions import (
+    ENDPOINT_MODULES,
     ENDPOINT_PERMISSIONS,
     PUBLIC_OR_SPECIAL_ENDPOINTS,
     RBAC_COMPANY_BLUEPRINTS,
@@ -84,13 +85,38 @@ def has_permission(actor: Any, permission_code: str, company_id: int | None = No
 
 
 def module_access_allowed(permission_code: str, company_id: int) -> bool:
-    """Future Etap 4 hook; currently all known modules are enabled."""
+    """Require every module assigned to the endpoint or supplied fallback prefix."""
 
-    checker = current_app.config.get("RBAC_MODULE_ACCESS_CHECKER")
-    if checker is None:
-        return True
-    module_code = permission_code.split(".", 1)[0]
-    return bool(checker(company_id, module_code))
+    required = ENDPOINT_MODULES.get(request.endpoint) if request else None
+    if not required:
+        prefix_map = {
+            "customers": "ORDERS",
+            "devices": "ORDERS",
+            "orders": "ORDERS",
+            "estimates": "ESTIMATES",
+            "inventory": "INVENTORY",
+            "goods_receipts": "INVENTORY",
+            "stock_issues": "INVENTORY",
+            "opening_balance": "INVENTORY",
+            "part_demands": "INVENTORY",
+            "purchase_orders": "INVENTORY",
+            "order_photos": "ORDERS",
+            "technician_tasks": "ORDERS",
+        }
+        mapped = prefix_map.get(permission_code.split(".", 1)[0])
+        required = frozenset({mapped}) if mapped else frozenset()
+    from app.modules import company_module_service
+
+    return all(company_module_service.is_enabled(company_id, code) for code in required)
+
+
+def require_module_access(company_id: int, *module_codes: str) -> None:
+    """Fail closed for operation-dependent module requirements."""
+
+    from app.modules import company_module_service
+
+    if any(not company_module_service.is_enabled(company_id, code) for code in module_codes):
+        abort(403)
 
 
 def permission_required(permission_code: str) -> Callable:

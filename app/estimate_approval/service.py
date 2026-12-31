@@ -15,7 +15,6 @@ from app.notifications.service import NotificationService
 
 from .repository import EstimateApprovalRepository
 
-
 TOKEN_LIFETIME_DAYS = 14
 
 
@@ -62,7 +61,9 @@ class EstimateApprovalService:
         branch_id: int | None,
         user_id: int | None,
     ) -> EstimateApprovalToken:
-        estimate = self.repository.get_estimate(estimate_id=estimate_id, company_id=company_id, branch_id=branch_id)
+        estimate = self.repository.get_estimate(
+            estimate_id=estimate_id, company_id=company_id, branch_id=branch_id
+        )
         if estimate is None:
             raise EstimateApprovalNotFoundError("Nie znaleziono kosztorysu.")
 
@@ -96,13 +97,19 @@ class EstimateApprovalService:
         user_id: int | None,
         base_url: str,
     ) -> tuple[ServiceEstimate, EstimateApprovalToken, str]:
-        estimate = self.repository.get_estimate(estimate_id=estimate_id, company_id=company_id, branch_id=branch_id)
+        estimate = self.repository.get_estimate(
+            estimate_id=estimate_id, company_id=company_id, branch_id=branch_id
+        )
         if estimate is None:
             raise EstimateApprovalNotFoundError("Nie znaleziono kosztorysu.")
         if estimate.service_order is None:
             raise EstimateApprovalValidationError("Kosztorys nie jest powiązany ze zleceniem.")
 
-        recipient = (estimate.service_order.customer.email or "").strip() if estimate.service_order.customer else ""
+        recipient = (
+            (estimate.service_order.customer.email or "").strip()
+            if estimate.service_order.customer
+            else ""
+        )
         if not recipient:
             raise EstimateApprovalValidationError("Klient nie ma adresu e-mail do wysyłki.")
 
@@ -121,7 +128,9 @@ class EstimateApprovalService:
             order=estimate.service_order,
             approval_link=link,
             company_lines=company_lines,
-            valid_until=(estimate.valid_until.strftime("%Y-%m-%d") if estimate.valid_until else "-")
+            valid_until=(
+                estimate.valid_until.strftime("%Y-%m-%d") if estimate.valid_until else "-"
+            ),
         )
 
         message = self.notification_service.send_draft(
@@ -137,7 +146,9 @@ class EstimateApprovalService:
             template_id=None,
         )
         if message.status != NOTIFICATION_STATUS_SENT:
-            raise EstimateApprovalValidationError("Nie udało się wysłać wiadomości e-mail do klienta.")
+            raise EstimateApprovalValidationError(
+                "Nie udało się wysłać wiadomości e-mail do klienta."
+            )
 
         estimate.status = "SENT"
         estimate.sent_at = self._utc_now()
@@ -153,7 +164,9 @@ class EstimateApprovalService:
         company_id: int,
         branch_id: int | None,
     ) -> EstimateApprovalToken | None:
-        estimate = self.repository.get_estimate(estimate_id=estimate_id, company_id=company_id, branch_id=branch_id)
+        estimate = self.repository.get_estimate(
+            estimate_id=estimate_id, company_id=company_id, branch_id=branch_id
+        )
         if estimate is None:
             return None
         token = self.repository.get_active_token_for_estimate(estimate_id=estimate.id)
@@ -167,12 +180,17 @@ class EstimateApprovalService:
             return None
         return token
 
+    def _require_estimates_module(self, token: EstimateApprovalToken) -> None:
+        from app.modules import company_module_service
+
+        if not company_module_service.is_enabled(token.company_id, "ESTIMATES"):
+            raise EstimateApprovalNotFoundError("Link jest obecnie niedostępny.")
+
     def get_public_view_context(self, *, token_value: str) -> ApprovalViewContext:
         token = self.repository.get_token(token_value=token_value)
         if token is None:
             raise EstimateApprovalNotFoundError("Nie znaleziono linku akceptacji kosztorysu.")
-        if token.estimate is None or token.estimate.service_order is None:
-            raise EstimateApprovalNotFoundError("Nie znaleziono danych kosztorysu.")
+        self._require_estimates_module(token)
 
         order = token.estimate.service_order
         message = self._token_state_message(token)
@@ -182,7 +200,9 @@ class EstimateApprovalService:
             token=token,
             estimate=token.estimate,
             order=order,
-            company_lines=self._company_lines(company_id=token.company_id, branch_id=token.branch_id),
+            company_lines=self._company_lines(
+                company_id=token.company_id, branch_id=token.branch_id
+            ),
             approval_status_message=message,
             is_actionable=actionable,
         )
@@ -199,6 +219,7 @@ class EstimateApprovalService:
         token = self.repository.get_token(token_value=token_value)
         if token is None:
             raise EstimateApprovalNotFoundError("Nie znaleziono linku akceptacji kosztorysu.")
+        self._require_estimates_module(token)
         if token.estimate is None or token.estimate.service_order is None:
             raise EstimateApprovalNotFoundError("Nie znaleziono danych kosztorysu.")
 
@@ -295,9 +316,13 @@ class EstimateApprovalService:
         is_admin: bool,
     ) -> ServiceEstimate:
         if not is_admin:
-            raise EstimateApprovalPermissionError("Tylko administrator może cofnąć akceptację kosztorysu.")
+            raise EstimateApprovalPermissionError(
+                "Tylko administrator może cofnąć akceptację kosztorysu."
+            )
 
-        estimate = self.repository.get_estimate(estimate_id=estimate_id, company_id=company_id, branch_id=branch_id)
+        estimate = self.repository.get_estimate(
+            estimate_id=estimate_id, company_id=company_id, branch_id=branch_id
+        )
         if estimate is None or estimate.service_order is None:
             raise EstimateApprovalNotFoundError("Nie znaleziono kosztorysu.")
 
@@ -400,11 +425,19 @@ class EstimateApprovalService:
 
     def _is_token_actionable(self, token: EstimateApprovalToken) -> bool:
         now = self._utc_now()
-        return token.status == "PENDING" and token.used_at is None and self._as_utc(token.expires_at) > now
+        return (
+            token.status == "PENDING"
+            and token.used_at is None
+            and self._as_utc(token.expires_at) > now
+        )
 
     def _token_state_message(self, token: EstimateApprovalToken) -> str:
         now = self._utc_now()
-        if token.status == "PENDING" and self._as_utc(token.expires_at) > now and token.used_at is None:
+        if (
+            token.status == "PENDING"
+            and self._as_utc(token.expires_at) > now
+            and token.used_at is None
+        ):
             return "Link jest aktywny. Możesz podjąć decyzję dotycząca kosztorysu."
         if token.status == "ACCEPTED":
             return "Ten kosztorys został już zaakceptowany."

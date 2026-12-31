@@ -136,6 +136,7 @@ class ManufacturersRepository(_BaseCatalogRepository[CatalogManufacturer]):
 
 class VatRatesRepository(_BaseCatalogRepository[VatRate]):
     model = VatRate
+    name_field = "code"
 
     def format_label(self, item: VatRate) -> str:
         return (

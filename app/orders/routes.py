@@ -53,6 +53,7 @@ from app.order_photos.forms import (
     ServiceOrderPhotoUploadForm,
 )
 from app.order_photos.service import ServiceOrderPhotoService
+from app.rbac.access import require_module_access
 from app.services.forms import EstimateCreateForm
 from app.services.service import estimate_service
 from app.workflow.exceptions import (
@@ -1480,6 +1481,9 @@ def add_order_item(order_id: int):
         )
         return jsonify({"ok": False, "form_html": form_html}), 400
 
+    if form.item_type.data in {"PART", "MATERIAL"}:
+        require_module_access(company_id, "INVENTORY")
+
     try:
         order_item_service.add_item(
             order_id=order_id,
@@ -1593,6 +1597,8 @@ def return_order_item(order_id: int, item_id: int):
         return jsonify({"ok": False, "message": "Nieprawidłowe dane formularza."}), 400
 
     try:
+        reserve = form.operation.data == "reserve"
+        require_module_access(company_id, "INVENTORY")
         order_item_service.return_item(
             order_id=order_id,
             item_id=item_id,
@@ -1601,7 +1607,7 @@ def return_order_item(order_id: int, item_id: int):
             branch_id=_branch_id(),
             user_id=getattr(current_user, "id", None),
             expected_version=int(form.version.data),
-            reserve=form.operation.data == "reserve",
+            reserve=reserve,
         )
     except (ServiceOrderItemNotFoundError, ServiceOrderItemValidationError, ValueError) as exc:
         return jsonify({"ok": False, "message": str(exc)}), 400

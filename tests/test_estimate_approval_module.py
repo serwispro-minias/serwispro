@@ -5,10 +5,11 @@ from decimal import Decimal
 
 import pytest
 
-from app.extensions import db
 from app.estimate_approval.service import EstimateApprovalService, EstimateApprovalValidationError
+from app.extensions import db
 from app.models.branch import Branch
 from app.models.company import Company
+from app.models.company_module import CompanyModule
 from app.models.customer import Customer, CustomerTypeEnum
 from app.models.device import Device
 from app.models.estimate_approval_token import EstimateApprovalToken
@@ -48,11 +49,26 @@ def _ensure_tables() -> None:
             ServiceOrderAction.__table__,
             ServiceOrderStatusHistory.__table__,
             Setting.__table__,
+            CompanyModule.__table__,
         ],
     )
 
 
-def _seed_estimate_graph(*, company_id: int, branch_id: int, estimate_status: str = "SENT") -> tuple[ServiceOrder, ServiceEstimate, EstimateApprovalToken]:
+def _enable_estimates(company_id: int) -> None:
+    db.session.add_all(
+        [
+            CompanyModule(company_id=company_id, module_code="ORDERS", is_enabled=True),
+            CompanyModule(company_id=company_id, module_code="ESTIMATES", is_enabled=True),
+        ]
+    )
+    db.session.commit()
+
+
+def _seed_estimate_graph(
+    *, company_id: int, branch_id: int, estimate_status: str = "SENT"
+) -> tuple[ServiceOrder, ServiceEstimate, EstimateApprovalToken]:
+    if db.session.query(CompanyModule).filter_by(company_id=company_id).count() == 0:
+        _enable_estimates(company_id)
     customer = Customer(
         company_id=company_id,
         branch_id=branch_id,
@@ -110,7 +126,7 @@ def _seed_estimate_graph(*, company_id: int, branch_id: int, estimate_status: st
         estimate_id=estimate.id,
         token="token-test-123",
         status="PENDING",
-            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
     )
     db.session.add(token)
     db.session.commit()
@@ -160,7 +176,9 @@ def test_process_customer_accepts_estimate(app):
         actions = db.session.query(ServiceOrderAction).filter_by(service_order_id=order.id).all()
         assert len(actions) == 1
         assert "Klient zaakceptował kosztorys" in actions[0].description
-        status_events = db.session.query(ServiceOrderStatusHistory).filter_by(service_order_id=order.id).all()
+        status_events = (
+            db.session.query(ServiceOrderStatusHistory).filter_by(service_order_id=order.id).all()
+        )
         assert len(status_events) == 1
         assert status_events[0].new_status == "READY_FOR_REPAIR"
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 from werkzeug.security import generate_password_hash
@@ -8,12 +9,14 @@ from werkzeug.security import generate_password_hash
 from app.extensions import db
 from app.models.audit_log import AuditLog
 from app.models.company import Company
+from app.models.company_module import CompanyModule
 from app.models.permission import Permission
 from app.models.role import Role
 from app.models.role_permission import RolePermission
 from app.models.user import User
 from app.models.user_permission import UserPermission
 from app.models.user_role import UserRole
+from app.models.vat_rate import VatRate
 from app.rbac.permissions import PERMISSION_CATALOG
 
 
@@ -30,6 +33,8 @@ def rbac_schema(app):
                 RolePermission.__table__,
                 UserPermission.__table__,
                 AuditLog.__table__,
+                CompanyModule.__table__,
+                VatRate.__table__,
             ],
         )
     yield
@@ -39,6 +44,8 @@ def rbac_schema(app):
             bind=db.engine,
             tables=[
                 AuditLog.__table__,
+                CompanyModule.__table__,
+                VatRate.__table__,
                 UserPermission.__table__,
                 RolePermission.__table__,
                 UserRole.__table__,
@@ -301,6 +308,98 @@ def test_super_admin_platform_panel_remains_available(client, app, rbac_schema):
         super_id = super_admin.id
     _as_client(client, super_id)
     assert client.get("/platform-admin/").status_code == 200
+
+
+def _enable_orders_only(company_id: int) -> None:
+    db.session.add(CompanyModule(company_id=company_id, module_code="ORDERS", is_enabled=True))
+    db.session.commit()
+
+
+@pytest.mark.parametrize("endpoint", ["/orders/", "/customers/", "/devices/"])
+def test_admin_is_blocked_without_orders_module(client, app, rbac_schema, endpoint):
+    with app.app_context():
+        admin, _, _, _ = _setup_company(app.config["TEST_COMPANY_ID"])
+        admin_id = admin.id
+    _as_client(client, admin_id)
+    assert client.get(endpoint).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["/inventory/", "/part-demands/", "/purchase-orders/", "/goods-receipts/"]
+)
+def test_admin_is_blocked_without_inventory_module(client, app, rbac_schema, endpoint):
+    with app.app_context():
+        admin, _, _, _ = _setup_company(app.config["TEST_COMPANY_ID"])
+        admin_id = admin.id
+    _as_client(client, admin_id)
+    assert client.get(endpoint).status_code == 403
+
+
+def test_order_item_part_reservation_requires_inventory(client, app, rbac_schema, monkeypatch):
+    from app.orders import routes
+
+    app.config["WTF_CSRF_ENABLED"] = False
+    with app.app_context():
+        admin, _, _, _ = _setup_company(app.config["TEST_COMPANY_ID"])
+        _enable_orders_only(admin.company_id)
+        admin_id = admin.id
+    _as_client(client, admin_id)
+    form = SimpleNamespace(
+        validate_on_submit=lambda: True,
+        item_type=SimpleNamespace(data="PART"),
+    )
+    monkeypatch.setattr(routes, "_order_item_form", lambda company_id: form)
+    assert client.post("/orders/123/items").status_code == 403
+
+
+def test_readiness_and_return_reservation_require_inventory(client, app, rbac_schema):
+    app.config["WTF_CSRF_ENABLED"] = False
+    with app.app_context():
+        admin, _, _, _ = _setup_company(app.config["TEST_COMPANY_ID"])
+        _enable_orders_only(admin.company_id)
+        admin_id = admin.id
+    _as_client(client, admin_id)
+    assert client.post("/orders/123/readiness/reserve").status_code == 403
+    assert client.post("/orders/123/items/1/return").status_code == 403
+
+
+def test_service_order_item_does_not_require_inventory(client, app, rbac_schema, monkeypatch):
+    from app.orders import routes
+
+    app.config["WTF_CSRF_ENABLED"] = False
+    with app.app_context():
+        admin, _, _, _ = _setup_company(app.config["TEST_COMPANY_ID"])
+        _enable_orders_only(admin.company_id)
+        admin_id = admin.id
+    _as_client(client, admin_id)
+    form = SimpleNamespace(
+        validate_on_submit=lambda: True,
+        item_type=SimpleNamespace(data="SERVICE"),
+        item_id=SimpleNamespace(data="1"),
+        quantity=SimpleNamespace(data="1"),
+        unit_price_net=SimpleNamespace(data="10"),
+        discount_percent=SimpleNamespace(data="0"),
+        notes=SimpleNamespace(data=""),
+        allocation_mode=SimpleNamespace(data="direct"),
+    )
+    monkeypatch.setattr(routes, "_order_item_form", lambda company_id: form)
+    monkeypatch.setattr(
+        routes.order_item_service, "add_item", lambda **kwargs: SimpleNamespace(id=1)
+    )
+    monkeypatch.setattr(routes.order_item_service, "list_items", lambda **kwargs: [])
+    monkeypatch.setattr(
+        routes.order_item_service, "compute_totals", lambda items: SimpleNamespace()
+    )
+    monkeypatch.setattr(routes, "render_template", lambda *args, **kwargs: "")
+    assert client.post("/orders/123/items").status_code == 200
+
+
+def test_vat_settings_do_not_require_inventory(client, app, rbac_schema):
+    with app.app_context():
+        admin, _, _, _ = _setup_company(app.config["TEST_COMPANY_ID"])
+        admin_id = admin.id
+    _as_client(client, admin_id)
+    assert client.get("/catalog/vat-rates").status_code == 200
 
 
 def has_company_admin_role(actor, company_id):

@@ -18,6 +18,9 @@ def approve(token_value: str):
         context = estimate_approval_service.get_public_view_context(token_value=token_value)
     except EstimateApprovalNotFoundError:
         abort(404)
+    except EstimateApprovalValidationError as exc:
+        flash(str(exc), "warning")
+        return redirect(url_for("estimate_approval.approve", token_value=token_value))
 
     if form.validate_on_submit():
         decision = (request.form.get("decision") or "").strip().upper()
@@ -36,6 +39,8 @@ def approve(token_value: str):
         except EstimateApprovalValidationError as exc:
             flash(str(exc), "warning")
             return redirect(url_for("estimate_approval.approve", token_value=token_value))
+        except EstimateApprovalNotFoundError:
+            abort(404)
 
         if decision == "ACCEPT":
             flash("Dziękujemy. Kosztorys został zaakceptowany.", "success")

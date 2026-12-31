@@ -10,6 +10,7 @@ from app.models.base import BaseModel
 if TYPE_CHECKING:
     from app.models.audit_log import AuditLog
     from app.models.branch import Branch
+    from app.models.company_module import CompanyModule
     from app.models.customer import Customer
     from app.models.permission import Permission
     from app.models.role import Role
@@ -54,6 +55,9 @@ class Company(BaseModel):
     )
     customers: Mapped[List["Customer"]] = relationship(
         "Customer", back_populates="company", lazy="select"
+    )
+    modules: Mapped[List["CompanyModule"]] = relationship(
+        "CompanyModule", back_populates="company", lazy="select"
     )
 
     def __repr__(self) -> str:

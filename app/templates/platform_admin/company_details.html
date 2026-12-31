@@ -43,9 +43,47 @@
                 <form method="post" action="{{ url_for('platform_admin.company_toggle', company_id=company.id) }}">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button
                         class="btn {{ 'btn-outline-danger' if company.is_active else 'btn-success' }}">{{ 'Dezaktywuj
-                        firmę' if company.is_active else 'Aktywuj firmę' }}</button></form>
+                        firmę' if company.is_active else 'Aktywuj firmę' }}</button>
+                </form>
             </div>
         </div>
+    </div>
+</div>
+<div class="card mb-3">
+    <div class="card-body">
+        <h2 class="h5">Aktywne moduły</h2>
+        <p class="text-muted">Brak rekordu oznacza moduł nieaktywny. Wyceny wymagają aktywnego modułu Zlecenia.</p>
+        {% for code in module_codes %}
+        {% set state = module_states[code] %}
+        <div class="d-flex flex-wrap justify-content-between align-items-center border rounded p-3 mb-2">
+            <div>
+                <strong>{{ module_labels[code] }}</strong> <code>{{ code }}</code>
+                <div class="small">Status: {{ 'aktywny' if state and state.is_enabled else 'nieaktywny' }}</div>
+            </div>
+            <form method="post"
+                action="{{ url_for('platform_admin.company_module_toggle', company_id=company.id, module_code=code) }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                {% if state and state.is_enabled %}
+                <input type="hidden" name="action" value="disable">
+                {% if code == 'ORDERS' %}
+                <div class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" name="disable_estimates" value="1"
+                        id="disable-estimates-{{ company.id }}">
+                    <label class="form-check-label" for="disable-estimates-{{ company.id }}">Wyłącz także Wyceny,
+                        jeżeli są aktywne</label>
+                </div>
+                {% endif %}
+                <button class="btn btn-outline-danger"
+                    onclick="return confirm('Dezaktywować moduł {{ module_labels[code] }}? Dane nie zostaną usunięte.');">
+                    Dezaktywuj
+                </button>
+                {% else %}
+                <input type="hidden" name="action" value="enable">
+                <button class="btn btn-success">Aktywuj</button>
+                {% endif %}
+            </form>
+        </div>
+        {% endfor %}
     </div>
 </div>
 <div class="card">
@@ -61,14 +99,20 @@
                         <th>Status</th>
                     </tr>
                 </thead>
-                <tbody>{% for user in users %}<tr>
+                <tbody>
+                    {% for user in users %}
+                    <tr>
                         <td>{{ user.login }}</td>
                         <td>{{ ((user.first_name or '') ~ ' ' ~ (user.last_name or '')).strip() or '-' }}</td>
                         <td>{{ user.email or '-' }}</td>
                         <td>{{ 'Aktywny' if user.is_active and not user.deleted_at else 'Nieaktywny' }}</td>
-                    </tr>{% else %}<tr>
+                    </tr>
+                    {% else %}
+                    <tr>
                         <td colspan="4" class="text-muted">Brak użytkowników.</td>
-                    </tr>{% endfor %}</tbody>
+                    </tr>
+                    {% endfor %}
+                </tbody>
             </table>
         </div>
     </div>

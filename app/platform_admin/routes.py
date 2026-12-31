@@ -4,6 +4,8 @@ from flask import abort, flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
 from app.core.security import require_super_admin
+from app.modules import MODULE_CODES, MODULE_LABELS, company_module_service
+from app.modules.service import ModuleActivationError
 
 from . import bp
 from .forms import CompanyForm
@@ -64,6 +66,9 @@ def company_details(company_id: int):
         "platform_admin/company_details.html",
         company=company,
         users=platform_company_service.list_company_users(company_id),
+        module_codes=MODULE_CODES,
+        module_labels=MODULE_LABELS,
+        module_states=company_module_service.module_states(company_id),
     )
 
 
@@ -95,4 +100,32 @@ def company_toggle(company_id: int):
         abort(404)
     active = platform_company_service.toggle_company(company)
     flash("Firma została aktywowana." if active else "Firma została dezaktywowana.", "success")
+    return redirect(url_for("platform_admin.company_details", company_id=company.id))
+
+
+@bp.route("/companies/<int:company_id>/modules/<module_code>", methods=["POST"])
+@login_required
+def company_module_toggle(company_id: int, module_code: str):
+    _require_access()
+    company = platform_company_service.get_company(company_id)
+    if company is None:
+        abort(404)
+    action = (request.form.get("action") or "").strip().lower()
+    if action not in {"enable", "disable"}:
+        abort(400)
+    enabled = action == "enable"
+    disable_estimates = bool(request.form.get("disable_estimates"))
+    try:
+        company_module_service.set_enabled(
+            company_id=company.id,
+            module_code=module_code,
+            enabled=enabled,
+            actor=current_user,
+            disable_estimates=disable_estimates,
+            ip_address=request.remote_addr,
+        )
+    except ModuleActivationError as exc:
+        flash(str(exc), "danger")
+    else:
+        flash("Status modułu został zapisany.", "success")
     return redirect(url_for("platform_admin.company_details", company_id=company.id))

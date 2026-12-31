@@ -19,6 +19,7 @@ from app.models.catalog_part import CatalogPart
 from app.models.catalog_stock_movement import CatalogStockMovement
 from app.models.catalog_supplier import CatalogSupplier
 from app.models.company import Company
+from app.models.company_module import CompanyModule
 from app.models.customer import Customer
 from app.models.device import Device
 from app.models.part_demand import PartDemand
@@ -97,6 +98,12 @@ def app(monkeypatch):
         db.session.add_all([user, role])
         db.session.flush()
         db.session.add(UserRole(user_id=user.id, role_id=role.id, company_id=company.id))
+        db.session.add_all(
+            [
+                CompanyModule(company_id=company.id, module_code="ORDERS", is_enabled=True),
+                CompanyModule(company_id=company.id, module_code="INVENTORY", is_enabled=True),
+            ]
+        )
         db.session.commit()
         test_app.config.update(
             TEST_COMPANY_ID=company.id,
@@ -267,10 +274,14 @@ def _held(data, item_type="PART"):
 def test_duplicate_rw_lines_validate_cumulative_quantity(app, settlement):
     with app.app_context():
         service = StockIssueService()
-        issue = service.create_issue(items=[
-            {"inventory_item_id": settlement.part_id, "quantity": "6"},
-            {"inventory_item_id": settlement.part_id, "quantity": "6"},
-        ], **_scope(settlement), actor=settlement.warehouse)
+        issue = service.create_issue(
+            items=[
+                {"inventory_item_id": settlement.part_id, "quantity": "6"},
+                {"inventory_item_id": settlement.part_id, "quantity": "6"},
+            ],
+            **_scope(settlement),
+            actor=settlement.warehouse,
+        )
         with pytest.raises(StockIssueValidationError):
             _post(settlement, issue)
         assert db.session.get(CatalogPart, settlement.part_id).current_stock == 10
@@ -280,12 +291,17 @@ def test_duplicate_rw_lines_validate_cumulative_quantity(app, settlement):
 
 def test_stale_draft_rw_does_not_post_twice(app, settlement):
     from sqlalchemy import update
+
     with app.app_context():
         item = _add(settlement, reserve=False)
         issue = _use(settlement, item)
         assert issue.status == "DRAFT"
-        db.session.execute(update(StockIssue).where(StockIssue.id == issue.id)
-            .values(status="POSTED").execution_options(synchronize_session=False))
+        db.session.execute(
+            update(StockIssue)
+            .where(StockIssue.id == issue.id)
+            .values(status="POSTED")
+            .execution_options(synchronize_session=False)
+        )
         _post(settlement, issue)
         assert db.session.get(CatalogPart, settlement.part_id).current_stock == 10
         assert db.session.query(CatalogStockMovement).count() == 0
@@ -294,10 +310,14 @@ def test_stale_draft_rw_does_not_post_twice(app, settlement):
 def test_failed_rw_creation_does_not_leave_partial_document(app, settlement):
     with app.app_context():
         with pytest.raises(StockIssueValidationError):
-            StockIssueService().create_issue(items=[
-                {"inventory_item_id": settlement.part_id, "quantity": "1"},
-                {"inventory_item_id": 999999, "quantity": "1"},
-            ], **_scope(settlement), actor=settlement.warehouse)
+            StockIssueService().create_issue(
+                items=[
+                    {"inventory_item_id": settlement.part_id, "quantity": "1"},
+                    {"inventory_item_id": 999999, "quantity": "1"},
+                ],
+                **_scope(settlement),
+                actor=settlement.warehouse,
+            )
         db.session.commit()
         assert db.session.query(StockIssue).count() == 0
         assert db.session.query(StockIssueItem).count() == 0
@@ -321,9 +341,14 @@ def test_product_search_matches_ean_and_excludes_other_branch(app, settlement):
 
 
 def test_legacy_consume_route_cannot_bypass_rw(app, auth_client, settlement):
-    response = auth_client.post(f"/orders/{settlement.order_id}/parts/consume", data={
-        "part_id": str(settlement.part_id), "quantity": "2", "unit_net_price": "10",
-    })
+    response = auth_client.post(
+        f"/orders/{settlement.order_id}/parts/consume",
+        data={
+            "part_id": str(settlement.part_id),
+            "quantity": "2",
+            "unit_net_price": "10",
+        },
+    )
     assert response.status_code == 409
     with app.app_context():
         assert db.session.get(CatalogPart, settlement.part_id).current_stock == 10
@@ -331,9 +356,13 @@ def test_legacy_consume_route_cannot_bypass_rw(app, auth_client, settlement):
 
 
 def test_catalog_material_action_prepares_rw_without_stock_change(app, auth_client, settlement):
-    response = auth_client.post(f"/catalog/orders/{settlement.order_id}/issue-material", data={
-        "material_id": str(settlement.material_id), "quantity": "1.125",
-    })
+    response = auth_client.post(
+        f"/catalog/orders/{settlement.order_id}/issue-material",
+        data={
+            "material_id": str(settlement.material_id),
+            "quantity": "1.125",
+        },
+    )
     assert response.status_code == 302
     assert "/stock-issues/" in response.headers["Location"]
     with app.app_context():
@@ -350,9 +379,13 @@ def test_catalog_auto_issue_does_not_bypass_rw(app, auth_client, settlement):
 
 
 def test_catalog_reservation_is_visible_as_order_item(app, auth_client, settlement):
-    response = auth_client.post(f"/catalog/orders/{settlement.order_id}/reserve-part", data={
-        "part_id": str(settlement.part_id), "quantity": "4",
-    })
+    response = auth_client.post(
+        f"/catalog/orders/{settlement.order_id}/reserve-part",
+        data={
+            "part_id": str(settlement.part_id),
+            "quantity": "4",
+        },
+    )
     assert response.status_code == 302
     with app.app_context():
         item = db.session.query(ServiceOrderItem).one()
@@ -400,8 +433,14 @@ def test_usage_is_draft_until_rw_posting(app, settlement, reserve, used, stock, 
         assert posted.status == "POSTED"
         _assert_state(settlement, item, stock=stock, reserved="0", used=used, returned=returned)
         assert _held(settlement) == 0
-        holds = db.session.query(ServiceOrderPartReservation).filter_by(service_order_id=item.service_order_id).all()
-        assert all(not row.is_active and row.status == "RELEASED" and row.quantity == 0 for row in holds)
+        holds = (
+            db.session.query(ServiceOrderPartReservation)
+            .filter_by(service_order_id=item.service_order_id)
+            .all()
+        )
+        assert all(
+            not row.is_active and row.status == "RELEASED" and row.quantity == 0 for row in holds
+        )
         movement = db.session.query(CatalogStockMovement).filter_by(movement_type="ISSUE").one()
         assert movement.movement_type == "ISSUE"
         assert movement.reference_type == "STOCK_ISSUE"
@@ -469,7 +508,12 @@ def test_posting_same_rw_twice_does_not_repeat_stock_or_settlement(app, settleme
         assert db.session.query(StockIssue).count() == 1
         assert db.session.query(StockIssueItem).count() == 1
         assert db.session.query(CatalogStockMovement).filter_by(movement_type="ISSUE").count() == 1
-        assert db.session.query(AuditLog).filter_by(action="STOCK_ISSUE", object_id=str(issue.id)).count() == 1
+        assert (
+            db.session.query(AuditLog)
+            .filter_by(action="STOCK_ISSUE", object_id=str(issue.id))
+            .count()
+            == 1
+        )
 
 
 def test_same_stale_version_cannot_create_second_rw(app, settlement):
@@ -527,7 +571,9 @@ def test_reserve_operation_on_direct_item_can_later_be_settled(app, settlement):
         _assert_state(settlement, item, stock="7", reserved="0", used="3", returned="2")
 
 
-@pytest.mark.parametrize("reserve,quantity", [(False, "6"), (True, "6")], ids=["over-release", "over-reserve"])
+@pytest.mark.parametrize(
+    "reserve,quantity", [(False, "6"), (True, "6")], ids=["over-release", "over-reserve"]
+)
 def test_invalid_hold_changes_roll_back_version_and_stock(app, settlement, reserve, quantity):
     with app.app_context():
         item = _add(settlement)
@@ -568,7 +614,11 @@ def test_fractional_material_settlement_uses_rw(app, settlement, reserve):
         assert _held(settlement, "MATERIAL") == Decimal(held)
         _post(settlement, issue)
         _assert_state(
-            settlement, item, stock="3.875", reserved="0", used="1.125",
+            settlement,
+            item,
+            stock="3.875",
+            reserved="0",
+            used="1.125",
             returned="0.625" if reserve else "0",
         )
         assert _held(settlement, "MATERIAL") == 0
@@ -643,7 +693,9 @@ def test_settlement_requires_actor(app, settlement):
 
 
 @pytest.mark.parametrize("operation", ["add", "use", "return"])
-def test_http_csrf_rejects_missing_token_then_accepts_session_token(auth_client, app, settlement, operation):
+def test_http_csrf_rejects_missing_token_then_accepts_session_token(
+    auth_client, app, settlement, operation
+):
     app.config["WTF_CSRF_ENABLED"] = True
     with app.app_context():
         item = _add(settlement) if operation != "add" else None
@@ -652,15 +704,21 @@ def test_http_csrf_rejects_missing_token_then_accepts_session_token(auth_client,
     if operation == "add":
         url = f"/orders/{settlement.order_id}/items"
         payload = {
-            "item_type": "PART", "item_id": str(settlement.part_id),
-            "quantity": "5", "allocation_mode": "direct",
-            "unit_price_net": "20.00", "discount_percent": "0",
+            "item_type": "PART",
+            "item_id": str(settlement.part_id),
+            "quantity": "5",
+            "allocation_mode": "direct",
+            "unit_price_net": "20.00",
+            "discount_percent": "0",
         }
     else:
         url = f"/orders/{settlement.order_id}/items/{item_id}/{operation}"
         payload = {
-            "item_id": str(item_id), "version": str(version), "quantity": "2",
-            "operation": "release", f"submit_{operation}": "1",
+            "item_id": str(item_id),
+            "version": str(version),
+            "quantity": "2",
+            "operation": "release",
+            f"submit_{operation}": "1",
         }
 
     rejected = auth_client.post(url, data=payload)
@@ -697,7 +755,9 @@ def test_http_csrf_rejects_missing_token_then_accepts_session_token(auth_client,
 
 
 @pytest.mark.parametrize("operation", ["add", "use", "return"])
-def test_http_without_allowed_role_is_forbidden_even_with_csrf(auth_client, app, settlement, operation):
+def test_http_without_allowed_role_is_forbidden_even_with_csrf(
+    auth_client, app, settlement, operation
+):
     app.config["WTF_CSRF_ENABLED"] = True
     with app.app_context():
         item = _add(settlement)
@@ -708,10 +768,17 @@ def test_http_without_allowed_role_is_forbidden_even_with_csrf(auth_client, app,
     url = f"/orders/{settlement.order_id}/items"
     if operation != "add":
         url += f"/{item_id}/{operation}"
-    response = auth_client.post(url, data={
-        "csrf_token": token, "item_type": "PART", "item_id": str(settlement.part_id),
-        "quantity": "1", "version": str(version), "operation": "release",
-    })
+    response = auth_client.post(
+        url,
+        data={
+            "csrf_token": token,
+            "item_type": "PART",
+            "item_id": str(settlement.part_id),
+            "quantity": "1",
+            "version": str(version),
+            "operation": "release",
+        },
+    )
     assert response.status_code == 403
     with app.app_context():
         item = db.session.get(ServiceOrderItem, item_id)
@@ -727,8 +794,10 @@ def test_pz_from_shortage_requires_explicit_reservation_and_rw_settlement(app, s
         part = db.session.get(CatalogPart, settlement.part_id)
         part.current_stock = 0
         supplier = CatalogSupplier(
-            code="SET-PZ-SUP", name="Settlement PZ supplier",
-            company_id=settlement.company_id, branch_id=settlement.branch_id,
+            code="SET-PZ-SUP",
+            name="Settlement PZ supplier",
+            company_id=settlement.company_id,
+            branch_id=settlement.branch_id,
             is_active=True,
         )
         db.session.add(supplier)
@@ -749,8 +818,10 @@ def test_pz_from_shortage_requires_explicit_reservation_and_rw_settlement(app, s
 
         purchases = PurchaseOrderService()
         po = purchases.create_from_demands(
-            demand_ids=[demand.id], supplier_id=supplier.id,
-            **_scope(settlement), actor=settlement.warehouse,
+            demand_ids=[demand.id],
+            supplier_id=supplier.id,
+            **_scope(settlement),
+            actor=settlement.warehouse,
         )
         assert po.status == "DRAFT"
         assert len(po.items) == 1
@@ -763,15 +834,21 @@ def test_pz_from_shortage_requires_explicit_reservation_and_rw_settlement(app, s
         assert link.allocated_quantity == Decimal("5")
         assert link.received_quantity == 0
         po = purchases.update_status(
-            order_id=po.id, status="SENT", **_scope(settlement),
+            order_id=po.id,
+            status="SENT",
+            **_scope(settlement),
             actor=settlement.warehouse,
         )
         assert po.status == "SENT"
         manager = SimpleNamespace(
-            id=settlement.user_id, roles=[SimpleNamespace(name="Kierownik")],
+            id=settlement.user_id,
+            roles=[SimpleNamespace(name="Kierownik")],
         )
         po = purchases.update_status(
-            order_id=po.id, status="CONFIRMED", **_scope(settlement), actor=manager,
+            order_id=po.id,
+            status="CONFIRMED",
+            **_scope(settlement),
+            actor=manager,
         )
         assert po.status == "CONFIRMED"
         db.session.refresh(demand)
@@ -780,17 +857,23 @@ def test_pz_from_shortage_requires_explicit_reservation_and_rw_settlement(app, s
         receipts = GoodsReceiptService()
         receipt = receipts.create_receipt(
             purchase_order_id=po.id,
-            items=[{
-                "purchase_order_item_id": po_item.id,
-                "quantity_received": "5", "demand_id": demand.id,
-            }],
-            **_scope(settlement), actor=settlement.warehouse,
+            items=[
+                {
+                    "purchase_order_item_id": po_item.id,
+                    "quantity_received": "5",
+                    "demand_id": demand.id,
+                }
+            ],
+            **_scope(settlement),
+            actor=settlement.warehouse,
         )
         assert receipt.status == "DRAFT"
         _assert_state(settlement, item, stock="0", reserved="0", used="0", returned="0")
         assert db.session.query(CatalogStockMovement).count() == 0
         receipt = receipts.accept_receipt(
-            receipt_id=receipt.id, **_scope(settlement), actor=settlement.warehouse,
+            receipt_id=receipt.id,
+            **_scope(settlement),
+            actor=settlement.warehouse,
         )
         assert receipt.status == "POSTED"
         _assert_state(settlement, item, stock="5", reserved="0", used="0", returned="0")
@@ -849,7 +932,9 @@ def test_pz_from_shortage_requires_explicit_reservation_and_rw_settlement(app, s
         assert hold.status == "RELEASED" and not hold.is_active
         assert db.session.query(ServiceOrderItem).count() == 1
         assert db.session.query(CatalogStockMovement).filter_by(movement_type="ISSUE").count() == 1
-        issue_movement = db.session.query(CatalogStockMovement).filter_by(movement_type="ISSUE").one()
+        issue_movement = (
+            db.session.query(CatalogStockMovement).filter_by(movement_type="ISSUE").one()
+        )
         assert issue_movement.reference_type == "STOCK_ISSUE"
         assert issue_movement.reference_id == issue.issue_number
         assert issue_movement.quantity == Decimal("3")

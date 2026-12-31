@@ -14,6 +14,7 @@ from app.models.catalog_stock_movement import (
 )
 from app.models.catalog_supplier import CatalogSupplier, Supplier
 from app.models.company import Company
+from app.models.company_module import CompanyModule
 from app.models.customer import Customer
 from app.models.device import Device
 from app.models.estimate_approval_token import (
@@ -165,6 +166,7 @@ __all__ = [
     "BaseModel",
     "BaseTenantModel",
     "Company",
+    "CompanyModule",
     "Customer",
     "Device",
     "CatalogCategory",
