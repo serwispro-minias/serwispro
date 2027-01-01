@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import io
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -60,7 +60,9 @@ def photo_annotations_schema(app):
         )
 
 
-def _image_bytes(size: tuple[int, int] = (640, 480), color: tuple[int, int, int] = (80, 120, 160)) -> bytes:
+def _image_bytes(
+    size: tuple[int, int] = (640, 480), color: tuple[int, int, int] = (80, 120, 160)
+) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", size=size, color=color).save(out, format="JPEG")
     return out.getvalue()
@@ -105,7 +107,9 @@ def _create_order(company_id: int, *, branch_id: int | None = None) -> int:
     return int(order.id)
 
 
-def _create_photo(company_id: int, order_id: int, upload_root: Path, *, branch_id: int | None = None) -> int:
+def _create_photo(
+    company_id: int, order_id: int, upload_root: Path, *, branch_id: int | None = None
+) -> int:
     service_dir = upload_root / "service_orders" / str(order_id) / "photos"
     thumb_dir = service_dir / "thumbnails"
     thumb_dir.mkdir(parents=True, exist_ok=True)
@@ -125,7 +129,7 @@ def _create_photo(company_id: int, order_id: int, upload_root: Path, *, branch_i
         file_size=(service_dir / file_name).stat().st_size,
         width=640,
         height=480,
-        taken_at=datetime.utcnow(),
+        taken_at=datetime.now(timezone.utc),
         sort_order=100,
         is_visible_for_customer=True,
         company_id=company_id,
@@ -143,7 +147,9 @@ def _extract_text(pdf_bytes: bytes) -> str:
     return "\n".join((page.extract_text() or "") for page in reader.pages)
 
 
-def test_create_update_delete_annotation_and_coordinates(app, company_id, photo_annotations_schema, tmp_path, monkeypatch):
+def test_create_update_delete_annotation_and_coordinates(
+    app, company_id, photo_annotations_schema, tmp_path, monkeypatch
+):
     service = ServiceOrderPhotoService()
     monkeypatch.setattr(service, "_role_names", lambda: {"technik"})
 
@@ -213,7 +219,9 @@ def test_create_update_delete_annotation_and_coordinates(app, company_id, photo_
         assert deleted.deleted_by == 7
 
 
-def test_annotation_rendering_returns_modified_image_bytes(app, company_id, photo_annotations_schema, tmp_path, monkeypatch):
+def test_annotation_rendering_returns_modified_image_bytes(
+    app, company_id, photo_annotations_schema, tmp_path, monkeypatch
+):
     service = ServiceOrderPhotoService()
     monkeypatch.setattr(service, "_role_names", lambda: {"technik"})
 
@@ -255,7 +263,9 @@ def test_annotation_rendering_returns_modified_image_bytes(app, company_id, phot
     assert rendered[:2] == b"\xff\xd8"
 
 
-def test_annotation_permissions_and_scope(app, company_id, photo_annotations_schema, tmp_path, monkeypatch):
+def test_annotation_permissions_and_scope(
+    app, company_id, photo_annotations_schema, tmp_path, monkeypatch
+):
     service = ServiceOrderPhotoService()
 
     with app.app_context():
@@ -339,7 +349,9 @@ def test_annotation_permissions_and_scope(app, company_id, photo_annotations_sch
         )
 
 
-def test_protocol_pdf_accepts_annotated_mode(auth_client, app, company_id, photo_annotations_schema, tmp_path, monkeypatch):
+def test_protocol_pdf_accepts_annotated_mode(
+    auth_client, app, company_id, photo_annotations_schema, tmp_path, monkeypatch
+):
     app.config["UPLOAD_FOLDER"] = str(tmp_path)
     service = ServiceOrderPhotoService()
     monkeypatch.setattr(service, "_role_names", lambda: {"technik"})

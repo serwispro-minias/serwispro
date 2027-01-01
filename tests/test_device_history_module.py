@@ -19,6 +19,7 @@ from app.models.service_order_action import ServiceOrderAction
 from app.models.service_order_number_counter import ServiceOrderNumberCounter
 from app.models.service_order_status_history import ServiceOrderStatusHistory
 from app.models.user import User
+from app.service_orders.numbering import allocate_service_order_number
 
 
 @pytest.fixture()
@@ -57,7 +58,9 @@ def device_history_schema(app):
         )
 
 
-def _create_customer_and_device(*, company_id: int, branch_id: int | None = None, serial: str = "SN-DEV-1") -> tuple[int, int]:
+def _create_customer_and_device(
+    *, company_id: int, branch_id: int | None = None, serial: str = "SN-DEV-1"
+) -> tuple[int, int]:
     customer = Customer(
         customer_type="PERSON",
         full_name="Historia Klient",
@@ -118,7 +121,9 @@ def test_device_service_history_summary_counts(app, company_id, device_history_s
     service = DeviceService(DeviceRepository())
 
     with app.app_context():
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, serial="SN-HIST-1")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, serial="SN-HIST-1"
+        )
 
         _create_order(
             company_id=company_id,
@@ -167,14 +172,18 @@ def test_device_service_history_summary_counts(app, company_id, device_history_s
     assert [item.order_number for item in history["rows"]] == ["SO-H-003", "SO-H-002", "SO-H-001"]
 
 
-def test_device_history_tab_renders_summary_and_rows(auth_client, app, company_id, device_history_schema):
+def test_device_history_tab_renders_summary_and_rows(
+    auth_client, app, company_id, device_history_schema
+):
     with app.app_context():
         user = db.session.get(User, app.config["TEST_USER_ID"])
         assert user is not None
         user.first_name = "Jan"
         user.last_name = "Tester"
 
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, serial="SN-HIST-2")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, serial="SN-HIST-2"
+        )
         _create_order(
             company_id=company_id,
             customer_id=customer_id,
@@ -214,7 +223,9 @@ def test_device_history_tab_renders_summary_and_rows(auth_client, app, company_i
 
 def test_device_history_search_filters_results(auth_client, app, company_id, device_history_schema):
     with app.app_context():
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, serial="SN-HIST-3")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, serial="SN-HIST-3"
+        )
 
         _create_order(
             company_id=company_id,
@@ -269,7 +280,9 @@ def test_device_history_respects_branch_scope(auth_client, app, company_id, devi
         assert user is not None
         user.branch_id = branch_a.id
 
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, branch_id=branch_a.id, serial="SN-HIST-5")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, branch_id=branch_a.id, serial="SN-HIST-5"
+        )
         _create_order(
             company_id=company_id,
             customer_id=customer_id,
@@ -304,9 +317,13 @@ def test_device_history_respects_branch_scope(auth_client, app, company_id, devi
     assert ">1<" in body
 
 
-def test_order_details_contains_device_history_link(auth_client, app, company_id, device_history_schema, monkeypatch):
+def test_order_details_contains_device_history_link(
+    auth_client, app, company_id, device_history_schema, monkeypatch
+):
     with app.app_context():
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, serial="SN-HIST-6")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, serial="SN-HIST-6"
+        )
         order_id = _create_order(
             company_id=company_id,
             customer_id=customer_id,
@@ -321,7 +338,9 @@ def test_order_details_contains_device_history_link(auth_client, app, company_id
 
     from app.orders import routes as orders_routes
 
-    monkeypatch.setattr(orders_routes.service, "get_status_history", lambda order_id, company_id: [])
+    monkeypatch.setattr(
+        orders_routes.service, "get_status_history", lambda order_id, company_id: []
+    )
     monkeypatch.setattr(
         orders_routes.notification_service,
         "list_messages_for_order",
@@ -336,19 +355,36 @@ def test_order_details_contains_device_history_link(auth_client, app, company_id
     assert f"/devices/{device_id}?tab=history" in body
 
 
-def test_create_order_auto_numbers_assigns_device_and_queues_one_time_print_prompt(auth_client, app, company_id, device_history_schema, monkeypatch):
+def test_create_order_auto_numbers_assigns_device_and_queues_one_time_print_prompt(
+    auth_client, app, company_id, device_history_schema, monkeypatch
+):
+    numbering_date = date(2030, 10, 24)
     with app.app_context():
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, serial="SN-NEW-ORDER")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, serial="SN-NEW-ORDER"
+        )
         device = db.session.get(Device, device_id)
         assert device is not None
         device.customer_id = None
         db.session.commit()
 
     from app.orders import routes as orders_routes
+    from app.service_orders import service as service_orders_module
 
+    monkeypatch.setattr(
+        service_orders_module,
+        "allocate_service_order_number",
+        lambda company_id: allocate_service_order_number(company_id, today=numbering_date),
+    )
     monkeypatch.setattr(orders_routes, "_ensure_workflow_seed", lambda **kwargs: False)
-    monkeypatch.setattr(orders_routes.service, "get_status_history", lambda order_id, company_id: [])
-    monkeypatch.setattr(orders_routes.notification_service, "list_messages_for_order", lambda order_id, company_id, branch_id: [])
+    monkeypatch.setattr(
+        orders_routes.service, "get_status_history", lambda order_id, company_id: []
+    )
+    monkeypatch.setattr(
+        orders_routes.notification_service,
+        "list_messages_for_order",
+        lambda order_id, company_id, branch_id: [],
+    )
 
     response = auth_client.post(
         "/orders/new",
@@ -358,7 +394,7 @@ def test_create_order_auto_numbers_assigns_device_and_queues_one_time_print_prom
             "intake_serial_number": "INTAKE-SERIAL-42",
             "order_number": "FORGED-MANUAL-NUMBER",
             "order_type": "STANDARD",
-            "intake_date": "2026-10-24",
+            "intake_date": numbering_date.isoformat(),
             "status": "RECEIVED",
             "priority": "NORMAL",
             "issue_description": "Test order creation",
@@ -374,7 +410,7 @@ def test_create_order_auto_numbers_assigns_device_and_queues_one_time_print_prom
         created = db.session.get(ServiceOrder, 1)
         assigned = db.session.get(Device, device_id)
         assert created is not None
-        assert created.order_number == "ZL/2026/000001"
+        assert created.order_number == f"ZL/{numbering_date.year}/000001"
         assert created.order_number != "FORGED-MANUAL-NUMBER"
         assert created.intake_serial_number == "INTAKE-SERIAL-42"
         assert assigned is not None and assigned.customer_id is None
@@ -394,21 +430,29 @@ def test_create_order_auto_numbers_assigns_device_and_queues_one_time_print_prom
     assert "Drukować dokument przyjęcia?" not in refreshed.get_data(as_text=True)
 
 
-def test_invalid_new_order_preserves_date_and_optional_blank_serial(auth_client, app, company_id, device_history_schema, monkeypatch):
+def test_invalid_new_order_preserves_date_and_optional_blank_serial(
+    auth_client, app, company_id, device_history_schema, monkeypatch
+):
     with app.app_context():
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, serial="SN-INVALID-ORDER")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, serial="SN-INVALID-ORDER"
+        )
         device = db.session.get(Device, device_id)
         device.customer_id = None
         db.session.commit()
     from app.orders import routes as orders_routes
+
     monkeypatch.setattr(orders_routes, "_ensure_workflow_seed", lambda **kwargs: False)
 
-    response = auth_client.post("/orders/new", data={
-        "customer_id": str(customer_id),
-        "device_id": str(device_id),
-        "intake_serial_number": "",
-        "intake_date": "2026-09-17",
-    })
+    response = auth_client.post(
+        "/orders/new",
+        data={
+            "customer_id": str(customer_id),
+            "device_id": str(device_id),
+            "intake_serial_number": "",
+            "intake_date": "2026-09-17",
+        },
+    )
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert 'name="intake_serial_number"' in body
@@ -420,9 +464,13 @@ def test_invalid_new_order_preserves_date_and_optional_blank_serial(auth_client,
         assert db.session.get(Device, device_id).customer_id is None
 
 
-def test_new_order_print_prompt_is_one_time_and_uses_existing_intake_route(auth_client, app, company_id, device_history_schema, monkeypatch):
+def test_new_order_print_prompt_is_one_time_and_uses_existing_intake_route(
+    auth_client, app, company_id, device_history_schema, monkeypatch
+):
     with app.app_context():
-        customer_id, device_id = _create_customer_and_device(company_id=company_id, serial="SN-PRINT-PROMPT")
+        customer_id, device_id = _create_customer_and_device(
+            company_id=company_id, serial="SN-PRINT-PROMPT"
+        )
         order_id = _create_order(
             company_id=company_id,
             customer_id=customer_id,
@@ -437,8 +485,14 @@ def test_new_order_print_prompt_is_one_time_and_uses_existing_intake_route(auth_
 
     from app.orders import routes as orders_routes
 
-    monkeypatch.setattr(orders_routes.service, "get_status_history", lambda order_id, company_id: [])
-    monkeypatch.setattr(orders_routes.notification_service, "list_messages_for_order", lambda order_id, company_id, branch_id: [])
+    monkeypatch.setattr(
+        orders_routes.service, "get_status_history", lambda order_id, company_id: []
+    )
+    monkeypatch.setattr(
+        orders_routes.notification_service,
+        "list_messages_for_order",
+        lambda order_id, company_id, branch_id: [],
+    )
     with auth_client.session_transaction() as session:
         session["order_print_prompts"] = [order_id]
 
